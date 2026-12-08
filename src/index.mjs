@@ -14,17 +14,37 @@ const bump=(o,k)=>o[k]=(o[k]||0)+1;
 const singleton=new Set(['og:type','og:locale','og:site_name','og:title','og:description','og:url','twitter:card','twitter:title','twitter:description','twitter:site','twitter:creator']);
 const assets={css:{files:0,before:0,after:0,optimized:0,skipped:0,failed:0},js:{files:0,before:0,after:0,optimized:0,skipped:0,failed:0}};
 let uncertainIntegrity=false;
-// Preflight all HTML before touching assets. Any integrity attribute protects all assets
-// conservatively, including references that cannot be resolved statically.
+const protectedPaths=new Set();
+const integrityStats={external:0,local:0,unresolved:0};
 async function preflight(dir){
  for(const e of await fs.readdir(dir,{withFileTypes:true})){
   if(excluded.has(e.name))continue;
   const src=path.join(dir,e.name);
   if(e.isSymbolicLink())throw Error('Symlink: '+src);
   if(e.isDirectory()){await preflight(src);continue;}
-  if(!/\.html$/i.test(e.name))continue;
+  if(!/\.html?$/i.test(e.name))continue;
   const $=cheerio.load(await fs.readFile(src,'utf8'));
-  if($('[integrity]').length)uncertainIntegrity=true;
+  const page=new URL(path.relative(root,src).split(path.sep).map(encodeURIComponent).join('/'),base);
+  for(const el of $('[integrity]').toArray()){
+   try{
+    const raw=el.name==='script'?$(el).attr('src'):el.name==='link'?$(el).attr('href'):null;
+    if(!raw || !raw.trim())throw Error('Missing resource URL');
+    const href=$('base[href]').first().attr('href');
+    const effective=href===undefined?page:new URL(href,page);
+    const u=new URL(raw,effective);
+    if(!['http:','https:'].includes(u.protocol))throw Error('Unsupported protocol');
+    if(u.origin!==base.origin){integrityStats.external++;continue;}
+    if(!u.pathname.startsWith(base.pathname))throw Error('Outside deployment prefix');
+    const encoded=u.pathname.slice(base.pathname.length);
+    if(/%2f|%5c/i.test(encoded))throw Error('Ambiguous encoded separator');
+    const rel=decodeURIComponent(encoded);
+    if(!rel || rel.includes('\\') || rel.includes('\0') || rel.split('/').some(x=>x==='..'||x==='.'||!x))throw Error('Ambiguous path');
+    const target=path.resolve(root,rel);
+    if(!target.startsWith(root+path.sep))throw Error('Outside source');
+    if(!(await fs.stat(target)).isFile())throw Error('Not a file');
+    protectedPaths.add(path.relative(root,target));integrityStats.local++;
+   }catch{uncertainIntegrity=true;integrityStats.unresolved++;}
+  }
  }
 }
 async function optimizeAsset(src,dst,rel){
@@ -33,7 +53,7 @@ async function optimizeAsset(src,dst,rel){
  a.files++;a.before+=input.length;
  // Preserve vendor minified files, tracking, maps and files with source-map references.
  const name=path.basename(rel);
- if(uncertainIntegrity || /(?:^|[.-])min\.(?:css|js)$|(?:analytics|gtag|gtm|tracking|pixel|jquery)/i.test(name) ||
+ if(uncertainIntegrity || protectedPaths.has(rel) || /(?:^|[.-])min\.(?:css|js)$|(?:analytics|gtag|gtm|tracking|pixel|jquery)/i.test(name) ||
     /sourceMappingURL\s*=/.test(input.toString('utf8')) ||
     process.env['OPTIMIZE_'+kind.toUpperCase()]==='false'){
   a.skipped++;
@@ -114,6 +134,6 @@ async function walk(dir){
 }
 await preflight(root);await fs.mkdir(dest,{recursive:true});await walk(root);
 await fs.access(path.join(dest,'index.html'));
-const report=['## Static SEO report V1.2','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),...(uncertainIntegrity?['- Integrity attributes detected: all CSS/JS preserved']:[]),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
+const report=['## Static SEO report V1.2.1','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS preserved']:[]),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
 console.log(report);
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,report+'\n');
