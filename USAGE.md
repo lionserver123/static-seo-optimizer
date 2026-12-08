@@ -11,3 +11,6 @@
 
 ## V1.1.1
 單值社群 metadata 若 head 存在一致、非空且無額外屬性的值，移除 body 對應的純社群 meta，分別統計相同及衝突項目。保留 head 衝突、額外屬性、圖片群組與其他 SEO 宣告。
+
+## V1.2
+Lightning CSS and Terser optimize external .css and .js files only when output is smaller. JS compression and mangling are disabled; inline scripts/styles are unchanged by the new asset pass. Skip minified names, tracking/jquery names, sourceMappingURL files, and all CSS/JS if any HTML integrity attribute is found. On minifier error copy original bytes and report warning. Preserve paths; no bundling or unused-code removal. OPTIMIZE_CSS=false / OPTIMIZE_JS=false disable respective asset passes when set in the Node process environment. These are not yet reusable workflow inputs. Test browser interactions before production deployment.
