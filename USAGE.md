@@ -17,3 +17,6 @@ Lightning CSS and Terser optimize external .css and .js files only when output i
 
 ## V1.2.1
 Supersedes the V1.2 global SRI guard: resolve static HTML integrity URLs against the page and base href. External HTTP(S) origins are counted and left untouched; same-origin files inside the deployment prefix are protected individually. Missing, ambiguous or unresolved references retain the global fallback. Reports include external/local/unresolved counts and unique protected files. Dynamic runtime integrity references are not analyzed.
+
+## V1.3
+Sharp optimizes same-format images without resizing or renaming. JPEG quality 85 (lossy); PNG, WebP and AVIF use lossless encoding. GIF/SVG, files below 10 KiB, animated/multipage, non-sRGB/non-8-bit, metadata/profile/orientation and integrity-protected files are preserved. Output dimensions, format and alpha are checked; only smaller outputs are accepted. Failures retain original bytes. OPTIMIZE_IMAGES=false disables the image pass in the Node environment (not yet a workflow input). Reports include per-format counts, bytes and skip reasons. Review JPEG visual quality before production.
