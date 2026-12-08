@@ -5,3 +5,6 @@
 3. GitHub Settings > Pages > Source 選 GitHub Actions。
 4. 手動 Run workflow，檢查 Summary 及網站互動。
 目前使用 main，正式使用建議將 workflow 與 optimizer checkout 一起固定至經測試的版本。測試站應避免被索引。正式網域須重新設定 Staatic Destination URL。
+
+## V1.1
+移除完全相同的單值 Open Graph / Twitter metadata、generator、RSD 與 WLW discovery links。不同內容的社群 metadata 保留並警告；多圖 Open Graph 保留。404 頁面允許缺少 canonical。Emoji loader 僅統計，不移除；CSS、JS、REST API links、shortlink 與圖片保留。報告分類統計全部警告，列出前 100 個例子。
