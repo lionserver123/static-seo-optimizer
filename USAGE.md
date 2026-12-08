@@ -8,3 +8,6 @@
 
 ## V1.1
 移除完全相同的單值 Open Graph / Twitter metadata、generator、RSD 與 WLW discovery links。不同內容的社群 metadata 保留並警告；多圖 Open Graph 保留。404 頁面允許缺少 canonical。Emoji loader 僅統計，不移除；CSS、JS、REST API links、shortlink 與圖片保留。報告分類統計全部警告，列出前 100 個例子。
+
+## V1.1.1
+單值社群 metadata 若 head 存在一致、非空且無額外屬性的值，移除 body 對應的純社群 meta，分別統計相同及衝突項目。保留 head 衝突、額外屬性、圖片群組與其他 SEO 宣告。
