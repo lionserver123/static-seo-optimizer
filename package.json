@@ -1,0 +1,10 @@
+{
+  "name": "static-seo-optimizer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "html-minifier-terser": "7.2.0",
+    "cheerio": "1.0.0"
+  }
+}
