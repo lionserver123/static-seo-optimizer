@@ -3,6 +3,7 @@ import path from 'node:path';
 import { minify } from 'html-minifier-terser';
 import { transform } from 'lightningcss';
 import { minify as minifyJS } from 'terser';
+import sharp from 'sharp';
 import * as cheerio from 'cheerio';
 const [source, output, site] = process.argv.slice(2);
 if (!source || !output || !site) throw Error('Usage: node src/index.mjs SOURCE OUTPUT SITE_URL');
@@ -69,6 +70,42 @@ async function optimizeAsset(src,dst,rel){
  a.after+=output.length;
  await fs.writeFile(dst,output);
 }
+const images={};
+const imageReasons={};
+const imageExt=/\.(jpe?g|png|webp|avif|gif|svg)$/i;
+async function optimizeImage(src,dst,rel){
+ const ext=path.extname(rel).slice(1).toLowerCase().replace(/^jpeg$/,'jpg');
+ const a=images[ext]??=( {files:0,before:0,after:0,optimized:0,skipped:0,failed:0} );
+ const input=await fs.readFile(src);let output=input;
+ a.files++;a.before+=input.length;
+ const skip=reason=>{a.skipped++;bump(imageReasons,reason);};
+ try{
+  if(process.env.OPTIMIZE_IMAGES==='false'||uncertainIntegrity||protectedPaths.has(rel))skip('Disabled or integrity protected');
+  else if(['gif','svg'].includes(ext))skip('GIF / SVG preserved');
+  else if(input.length<10240)skip('Below 10 KiB');
+  else{
+   const pipeline=sharp(input,{limitInputPixels:40000000,failOn:'warning'});
+   const m=await pipeline.metadata();
+   const expected={jpg:'jpeg',png:'png',webp:'webp',avif:'heif'}[ext];
+   if(m.format!==expected || (ext==='avif' && m.compression!=='av1'))skip('Format mismatch or unsupported');
+   else if((m.pages??1)>1 || m.pageHeight && m.pageHeight!==m.height)skip('Animated / multipage');
+   else if(m.orientation && m.orientation!==1 || m.icc || m.exif || m.iptc || m.xmp || m.hasProfile || m.depth!=='uchar' || m.space!=='srgb')skip('Metadata / color / orientation protected');
+   else{
+    let candidate;
+    if(ext==='jpg')candidate=await pipeline.jpeg({quality:85,mozjpeg:true}).toBuffer();
+    if(ext==='png')candidate=await pipeline.png({compressionLevel:9,adaptiveFiltering:true,palette:false}).toBuffer();
+    if(ext==='webp')candidate=await pipeline.webp({lossless:true,effort:4}).toBuffer();
+    if(ext==='avif')candidate=await pipeline.avif({lossless:true,effort:4,chromaSubsampling:'4:4:4'}).toBuffer();
+    const n=await sharp(candidate).metadata();
+    if(n.width!==m.width||n.height!==m.height||n.format!==m.format||Boolean(n.hasAlpha)!==Boolean(m.hasAlpha))skip('Output validation mismatch');
+    else if(candidate.length>=input.length)skip('No size benefit');
+    else{output=candidate;a.optimized++;}
+   }
+  }
+ }catch(err){a.failed++;bump(categories,'Image optimization fallback');warnings.push(rel+': '+String(err.message).slice(0,250));}
+ a.after+=output.length;
+ await fs.writeFile(dst,output);
+}
 async function walk(dir){
  for(const e of await fs.readdir(dir,{withFileTypes:true})){
   if(excluded.has(e.name)) continue;
@@ -76,6 +113,7 @@ async function walk(dir){
   if(e.isSymbolicLink()) throw Error('Symlink: '+rel);
   if(e.isDirectory()){await walk(src);continue;}
   await fs.mkdir(path.dirname(dst),{recursive:true});
+  if(imageExt.test(e.name)){await optimizeImage(src,dst,rel);continue;}
   if(/\.(css|js)$/i.test(e.name)){await optimizeAsset(src,dst,rel);continue;}
   if(!e.name.endsWith('.html')){await fs.copyFile(src,dst);continue;}
   const html=await fs.readFile(src,'utf8'), $=cheerio.load(html,{sourceCodeLocationInfo:true});
@@ -134,6 +172,6 @@ async function walk(dir){
 }
 await preflight(root);await fs.mkdir(dest,{recursive:true});await walk(root);
 await fs.access(path.join(dest,'index.html'));
-const report=['## Static SEO report V1.2.1','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS preserved']:[]),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
+const report=['## Static SEO report V1.3','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS preserved']:[]),'### Image assets',...Object.entries(images).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- Image total bytes: '+Object.values(images).reduce((n,a)=>n+a.before,0)+' → '+Object.values(images).reduce((n,a)=>n+a.after,0),'### Image skip reasons',...Object.entries(imageReasons).map(([k,v])=>'- '+k+': '+v),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
 console.log(report);
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,report+'\n');
