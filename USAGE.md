@@ -14,3 +14,6 @@
 
 ## V1.2
 Lightning CSS and Terser optimize external .css and .js files only when output is smaller. JS compression and mangling are disabled; inline scripts/styles are unchanged by the new asset pass. Skip minified names, tracking/jquery names, sourceMappingURL files, and all CSS/JS if any HTML integrity attribute is found. On minifier error copy original bytes and report warning. Preserve paths; no bundling or unused-code removal. OPTIMIZE_CSS=false / OPTIMIZE_JS=false disable respective asset passes when set in the Node process environment. These are not yet reusable workflow inputs. Test browser interactions before production deployment.
+
+## V1.2.1
+Supersedes the V1.2 global SRI guard: resolve static HTML integrity URLs against the page and base href. External HTTP(S) origins are counted and left untouched; same-origin files inside the deployment prefix are protected individually. Missing, ambiguous or unresolved references retain the global fallback. Reports include external/local/unresolved counts and unique protected files. Dynamic runtime integrity references are not analyzed.
