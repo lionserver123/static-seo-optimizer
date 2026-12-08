@@ -22,19 +22,36 @@ async function walk(dir){
   const cuts=[];
   const warn=(k,m)=>{bump(categories,k);warnings.push(rel+': '+m);};
   const remove=(el,k)=>{const l=el.sourceCodeLocation;if(l&&Number.isInteger(l.startOffset)&&Number.isInteger(l.endOffset)){cuts.push([l.startOffset,l.endOffset]);bump(stats,k);}};
-  const seen=new Map();
+  // Prefer a single unambiguous, nonempty head value over plain body social metadata.
+  // Preserve structured image groups, microdata, custom attributes and ambiguous head values.
+  const groups=new Map();
   $('meta[property],meta[name]').each((_,el)=>{
    const key=($(el).attr('property')||$(el).attr('name')||'').toLowerCase();
    if(!singleton.has(key))return;
    const value=$(el).attr('content');
    if(value===undefined)return;
-   const attrs=Object.keys(el.attribs).sort().map(k=>[k,el.attribs[k]]);
-   const signature=JSON.stringify(attrs);
-   if(!seen.has(key)){seen.set(key,new Set([signature]));return;}
-   const previous=seen.get(key);
-   if(previous.has(signature))remove(el,'Identical social meta');
-   else {warn('Conflicting social meta','Conflicting '+key);previous.add(signature);}
+   const plain=Object.keys(el.attribs).every(k=>['property','name','content'].includes(k)) &&
+     !(el.attribs.property && el.attribs.name);
+   const inHead=$(el).parents('head').length>0;
+   const inBody=$(el).parents('body').length>0;
+   const signature=JSON.stringify(Object.keys(el.attribs).sort().map(k=>[k,el.attribs[k]]));
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push({el,value,plain,inHead,inBody,signature});
   });
+  for(const [key,items] of groups){
+   const heads=items.filter(x=>x.inHead);
+   const preferred=heads.length>0 && heads.every(x=>x.plain && x.value.trim() && x.value===heads[0].value) ? heads[0] : null;
+   const seen=new Set();
+   for(const x of [...heads,...items.filter(x=>!x.inHead)]){
+    if(preferred && x.inBody && x.plain){
+     remove(x.el,x.value===preferred.value?'Identical body social meta':'Conflicting body social meta removed');
+     continue;
+    }
+    if(x.plain && seen.has(x.signature)){remove(x.el,'Identical social meta');continue;}
+    if(seen.size)warn('Conflicting social meta','Unresolved '+key);
+    seen.add(x.signature);
+   }
+  }
   $('head meta[name="generator"]').each((_,el)=>remove(el,'Generator'));
   $('head link[rel]').each((_,el)=>{
    const rel=($(el).attr('rel')||'').toLowerCase();
@@ -57,6 +74,6 @@ async function walk(dir){
 }
 await fs.mkdir(dest,{recursive:true});await walk(root);
 await fs.access(path.join(dest,'index.html'));
-const report=['## Static SEO report V1.1','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
+const report=['## Static SEO report V1.1.1','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
 console.log(report);
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,report+'\n');
