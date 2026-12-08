@@ -1,0 +1,17 @@
+name: Static SEO
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  optimize:
+    uses: lionserver123/static-seo-optimizer/.github/workflows/optimize.yml@main
+    with:
+      site-url: https://lionserver123.github.io/rsg001/
