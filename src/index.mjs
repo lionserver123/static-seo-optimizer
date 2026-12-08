@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { minify } from 'html-minifier-terser';
+import { transform } from 'lightningcss';
+import { minify as minifyJS } from 'terser';
 import * as cheerio from 'cheerio';
 const [source, output, site] = process.argv.slice(2);
 if (!source || !output || !site) throw Error('Usage: node src/index.mjs SOURCE OUTPUT SITE_URL');
@@ -10,6 +12,43 @@ const excluded=new Set(['.git','.github','node_modules']);
 let count=0,before=0,after=0; const warnings=[], stats={}, categories={};
 const bump=(o,k)=>o[k]=(o[k]||0)+1;
 const singleton=new Set(['og:type','og:locale','og:site_name','og:title','og:description','og:url','twitter:card','twitter:title','twitter:description','twitter:site','twitter:creator']);
+const assets={css:{files:0,before:0,after:0,optimized:0,skipped:0,failed:0},js:{files:0,before:0,after:0,optimized:0,skipped:0,failed:0}};
+let uncertainIntegrity=false;
+// Preflight all HTML before touching assets. Any integrity attribute protects all assets
+// conservatively, including references that cannot be resolved statically.
+async function preflight(dir){
+ for(const e of await fs.readdir(dir,{withFileTypes:true})){
+  if(excluded.has(e.name))continue;
+  const src=path.join(dir,e.name);
+  if(e.isSymbolicLink())throw Error('Symlink: '+src);
+  if(e.isDirectory()){await preflight(src);continue;}
+  if(!/\.html$/i.test(e.name))continue;
+  const $=cheerio.load(await fs.readFile(src,'utf8'));
+  if($('[integrity]').length)uncertainIntegrity=true;
+ }
+}
+async function optimizeAsset(src,dst,rel){
+ const kind=/\.css$/i.test(rel)?'css':'js', a=assets[kind];
+ const input=await fs.readFile(src);let output=input;
+ a.files++;a.before+=input.length;
+ // Preserve vendor minified files, tracking, maps and files with source-map references.
+ const name=path.basename(rel);
+ if(uncertainIntegrity || /(?:^|[.-])min\.(?:css|js)$|(?:analytics|gtag|gtm|tracking|pixel|jquery)/i.test(name) ||
+    /sourceMappingURL\s*=/.test(input.toString('utf8')) ||
+    process.env['OPTIMIZE_'+kind.toUpperCase()]==='false'){
+  a.skipped++;
+ }else{
+  try{
+   const candidate=kind==='css'
+    ? Buffer.from(transform({filename:rel,code:input,minify:true}).code)
+    : Buffer.from((await minifyJS(input.toString('utf8'),{compress:false,mangle:false,format:{comments:/@license|@preserve|^!/i}})).code ?? '');
+   if(candidate.length>0 && candidate.length<input.length){output=candidate;a.optimized++;}
+   else a.skipped++;
+  }catch(err){a.failed++;bump(categories,'Asset optimization fallback');warnings.push(rel+': '+String(err.message).slice(0,250));}
+ }
+ a.after+=output.length;
+ await fs.writeFile(dst,output);
+}
 async function walk(dir){
  for(const e of await fs.readdir(dir,{withFileTypes:true})){
   if(excluded.has(e.name)) continue;
@@ -17,6 +56,7 @@ async function walk(dir){
   if(e.isSymbolicLink()) throw Error('Symlink: '+rel);
   if(e.isDirectory()){await walk(src);continue;}
   await fs.mkdir(path.dirname(dst),{recursive:true});
+  if(/\.(css|js)$/i.test(e.name)){await optimizeAsset(src,dst,rel);continue;}
   if(!e.name.endsWith('.html')){await fs.copyFile(src,dst);continue;}
   const html=await fs.readFile(src,'utf8'), $=cheerio.load(html,{sourceCodeLocationInfo:true});
   const cuts=[];
@@ -72,8 +112,8 @@ async function walk(dir){
   await fs.writeFile(dst,result);
  }
 }
-await fs.mkdir(dest,{recursive:true});await walk(root);
+await preflight(root);await fs.mkdir(dest,{recursive:true});await walk(root);
 await fs.access(path.join(dest,'index.html'));
-const report=['## Static SEO report V1.1.1','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
+const report=['## Static SEO report V1.2','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),...(uncertainIntegrity?['- Integrity attributes detected: all CSS/JS preserved']:[]),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
 console.log(report);
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,report+'\n');
