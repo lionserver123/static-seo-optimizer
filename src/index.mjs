@@ -70,6 +70,14 @@ async function optimizeAsset(src,dst,rel){
  a.after+=output.length;
  await fs.writeFile(dst,output);
 }
+const imageMode=process.env.IMAGE_MODE??'safe';
+const profiles=new Map([
+ ['safe',{jpeg:85,png:false,webp:null,avif:null}],
+ ['balanced',{jpeg:82,png:false,webp:82,avif:60}],
+ ['aggressive',{jpeg:75,png:true,webp:75,avif:45}]
+]);
+if(!profiles.has(imageMode))throw Error('Invalid IMAGE_MODE: expected safe, balanced or aggressive');
+const profile=profiles.get(imageMode);
 const images={};
 const imageReasons={};
 const imageExt=/\.(jpe?g|png|webp|avif|gif|svg)$/i;
@@ -92,10 +100,10 @@ async function optimizeImage(src,dst,rel){
    else if(m.orientation && m.orientation!==1 || m.icc || m.exif || m.iptc || m.xmp || m.hasProfile || m.depth!=='uchar' || m.space!=='srgb')skip('Metadata / color / orientation protected');
    else{
     let candidate;
-    if(ext==='jpg')candidate=await pipeline.jpeg({quality:85,mozjpeg:true}).toBuffer();
-    if(ext==='png')candidate=await pipeline.png({compressionLevel:9,adaptiveFiltering:true,palette:false}).toBuffer();
-    if(ext==='webp')candidate=await pipeline.webp({lossless:true,effort:4}).toBuffer();
-    if(ext==='avif')candidate=await pipeline.avif({lossless:true,effort:4,chromaSubsampling:'4:4:4'}).toBuffer();
+    if(ext==='jpg')candidate=await pipeline.jpeg({quality:profile.jpeg,mozjpeg:true}).toBuffer();
+    if(ext==='png')candidate=await pipeline.png({compressionLevel:9,adaptiveFiltering:true,palette:profile.png,...(profile.png?{quality:85,colours:256,dither:0.8}:{})}).toBuffer();
+    if(ext==='webp')candidate=await pipeline.webp({lossless:profile.webp===null,quality:profile.webp??100,alphaQuality:100,effort:4}).toBuffer();
+    if(ext==='avif')candidate=await pipeline.avif({lossless:profile.avif===null,quality:profile.avif??100,effort:4,chromaSubsampling:'4:4:4'}).toBuffer();
     const n=await sharp(candidate).metadata();
     if(n.width!==m.width||n.height!==m.height||n.format!==m.format||Boolean(n.hasAlpha)!==Boolean(m.hasAlpha))skip('Output validation mismatch');
     else if(candidate.length>=input.length)skip('No size benefit');
@@ -172,6 +180,6 @@ async function walk(dir){
 }
 await preflight(root);await fs.mkdir(dest,{recursive:true});await walk(root);
 await fs.access(path.join(dest,'index.html'));
-const report=['## Static SEO report V1.3','HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS preserved']:[]),'### Image assets',...Object.entries(images).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- Image total bytes: '+Object.values(images).reduce((n,a)=>n+a.before,0)+' → '+Object.values(images).reduce((n,a)=>n+a.after,0),'### Image skip reasons',...Object.entries(imageReasons).map(([k,v])=>'- '+k+': '+v),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
+const report=['## Static SEO report V1.3.1','Image mode: '+imageMode,'Optimization switches: CSS='+ (process.env.OPTIMIZE_CSS!=='false')+', JS='+ (process.env.OPTIMIZE_JS!=='false')+', images='+ (process.env.OPTIMIZE_IMAGES!=='false'),'HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS/images preserved']:[]),'### Image assets',...Object.entries(images).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- Image total bytes: '+Object.values(images).reduce((n,a)=>n+a.before,0)+' → '+Object.values(images).reduce((n,a)=>n+a.after,0),'### Image skip reasons',...Object.entries(imageReasons).map(([k,v])=>'- '+k+': '+v),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
 console.log(report);
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,report+'\n');
