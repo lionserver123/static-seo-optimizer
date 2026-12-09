@@ -9,7 +9,36 @@ await fs.mkdir(report,{recursive:true});
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.woff2':'font/woff2','.woff':'font/woff','.avif':'image/avif'};
 const runs=Number(process.env.LH_RUNS||3);
 if(!Number.isInteger(runs)||runs<1||runs>5)throw Error('lighthouse-runs must be 1–5');
-const rows=[], diagnostics=[], failures=[];
+const rows=[], diagnostics=[], failures=[], isolation=[];
+const localOrigin='http://127.0.0.1:4173';
+const ownPrefix=base.origin+prefix;
+function rewriteText(text){
+ // Match the deployment prefix, not unrelated paths or third-party hosts.
+ for(const origin of [base.origin,'//'+base.host]){
+  const from=origin+prefix;
+  const to=localOrigin+prefix;
+  text=text.split(from).join(to);
+  const escaped=s=>s.replaceAll('/','\\/');
+  text=text.split(escaped(from)).join(escaped(to));
+ }
+ return text;
+}
+function verifySources(lhr,served){
+ const requests=lhr.audits['network-requests']?.details?.items;
+ const result={local:0,external:0,liveSite:[],missing:[],unverified:[],servedFiles:[...served.values()]};
+ if(!Array.isArray(requests)){result.unverified.push('network-requests audit unavailable');return result;}
+ for(const r of requests){
+  let u;try{u=new URL(r.url);}catch{continue;}
+  if(!['http:','https:'].includes(u.protocol))continue;
+  if(u.origin===base.origin){result.liveSite.push(r.url);continue;}
+  if(u.origin!==localOrigin){result.external++;continue;}
+  result.local++;
+  const entry=served.get(u.pathname);
+  if(!entry||entry.status!==200||Number(r.statusCode)>=400)result.missing.push(r.url);
+ }
+ if(!result.local)result.unverified.push('No local requests recorded');
+ return result;
+}
 const modes=(process.env.LH_MODES||'mobile,desktop').split(',').map(s=>s.trim());
 if(modes.some(m=>!['mobile','desktop'].includes(m)))throw Error('Invalid lighthouse modes');
 const pages=(process.env.LH_PAGES||'auto').split(',').map(s=>s.trim());
@@ -34,6 +63,7 @@ function diagnose(lhr){
 }
 for(const [label,dir] of [['before','website'],['after','dist']]){
  const root=path.resolve(dir);
+ const served=new Map();
  const server=http.createServer(async(req,res)=>{
   try{
    const u=new URL(req.url,'http://localhost');
@@ -42,7 +72,15 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
    const target=path.resolve(root,rel);
    if(target!==root&&!target.startsWith(root+path.sep)){res.writeHead(403).end();return;}
    for(const f of [target,path.join(target,'index.html'),target+'.html']){
-    try{const st=await fs.stat(f);if(!st.isFile())continue;const data=await fs.readFile(f);res.writeHead(200,{'Content-Type':mime[path.extname(f)]||'application/octet-stream'});res.end(data);return;}catch{}
+    try{const st=await fs.stat(f);if(!st.isFile())continue;let data=await fs.readFile(f);const ext=path.extname(f).toLowerCase();
+    const originalBytes=data.length;
+    if(['.html','.css','.js','.mjs','.json','.svg'].includes(ext)){
+      const original=data.toString('utf8');
+      const rewritten=rewriteText(original);
+      if(rewritten!==original)data=Buffer.from(rewritten);
+    }
+    served.set(u.pathname,{file:path.relative(root,f),status:200,originalBytes,servedBytes:data.length});
+    res.writeHead(200,{'Content-Type':mime[ext]||(ext==='.mjs'?'text/javascript':'application/octet-stream'),'Cache-Control':'no-store'});res.end(data);return;}catch{}
    }
    res.writeHead(404).end();
   }catch{res.writeHead(400).end();}
@@ -53,6 +91,7 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
   for(let i=1;i<=runs;i++){try{
+   served.clear();
    const file=path.join(out,'run-'+i);
    await new Promise((resolve,reject)=>{
     const child=spawn('npx',['--yes','--package=lighthouse@12.6.0','lighthouse',url,...(mode==='desktop'?['--preset=desktop']:[]),'--output=json','--output=html','--output-path='+file,'--chrome-flags=--headless --no-sandbox --disable-dev-shm-usage','--quiet'],{stdio:'inherit'});
@@ -60,6 +99,10 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
    });
    const lhr=JSON.parse(await fs.readFile(file+'.report.json','utf8'));
    if(lhr.runtimeError)throw Error(lhr.runtimeError.message);
+   const verification=verifySources(lhr,served);
+   const valid=!verification.liveSite.length&&!verification.missing.length&&!verification.unverified.length;
+   isolation.push({label,mode,page,run:i,valid,...verification});
+   if(!valid)throw Error('Resource isolation failed: '+JSON.stringify({liveSite:verification.liveSite,missing:verification.missing,unverified:verification.unverified}));
    const row={label,mode,page,run:i};
    for(const k of ['performance','seo','accessibility','best-practices'])row[k]=lhr.categories[k]?.score==null?null:lhr.categories[k].score*100;
    for(const k of ['largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'])row[k]=lhr.audits[k]?.numericValue??null;
@@ -71,7 +114,7 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
 }
 const median=a=>{const b=a.filter(Number.isFinite).sort((x,y)=>x-y);return b.length?(b[Math.floor((b.length-1)/2)]+b[Math.floor(b.length/2)])/2:null};
 const keys=['performance','seo','accessibility','best-practices','largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'];
-const lines=['## Lighthouse V1.5.1 — deep diagnostics',''];
+const lines=['## Lighthouse V1.5.2 — isolated resource diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -83,7 +126,8 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  if(rep){for(const id of auditIds){const a=rep.audits[id];if(!a||id==='network-requests')continue;lines.push('- '+id+': '+(a.displayValue||'see JSON'));if(['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript'].includes(id)){const detail=JSON.stringify(a.details??{});lines.push('  - '+detail.slice(0,1800).replace(/[\r\n]/g,' '));}}const req=rep.audits['network-requests']?.details?.items||[];lines.push('- Network requests: '+req.length);for(const r of [...req].sort((a,b)=>(b.transferSize||0)-(a.transferSize||0)).slice(0,5))lines.push('  - '+r.transferSize+' bytes '+r.url);}
  }
 }
-lines.push('','Failed runs: '+failures.length,'Local HTTP lab; absolute production URLs and third-party requests may reach live hosts. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
+lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
+await fs.writeFile(path.join(report,'resource-isolation.json'),JSON.stringify(isolation,null,2));
 await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({rows,failures,pages,modes},null,2));
 await fs.writeFile(path.join(report,'diagnostics.json'),JSON.stringify(diagnostics,null,2));
 await fs.writeFile(path.join(report,'summary.md'),lines.join('\n'));
