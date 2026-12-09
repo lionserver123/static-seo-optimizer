@@ -32,6 +32,12 @@ on:
       lighthouse-runs:
         type: number
         default: 3
+      lighthouse-pages:
+        type: string
+        default: auto
+      lighthouse-modes:
+        type: string
+        default: mobile,desktop
 permissions:
   contents: read
   pages: write
@@ -72,11 +78,13 @@ jobs:
       - name: Lighthouse before and after
         if: inputs.lighthouse-check
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 90
         run: node optimizer/src/lighthouse.mjs
         env:
           SITE_URL: ${{ inputs.site-url }}
           LH_RUNS: ${{ inputs.lighthouse-runs }}
+          LH_PAGES: ${{ inputs.lighthouse-pages }}
+          LH_MODES: ${{ inputs.lighthouse-modes }}
       - uses: actions/upload-artifact@v4
         if: always() && inputs.lighthouse-check
         with:
