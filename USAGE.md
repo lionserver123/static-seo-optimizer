@@ -29,3 +29,6 @@ Offline technical SEO audit of generated dist: root sitemap*.xml and robots Site
 
 ## V1.5
 Lighthouse mobile lab comparison of raw website and optimized dist homepage via local HTTP server preserving site-url path prefix. lighthouse-check defaults true; lighthouse-runs defaults 3 (1–5). Reports uploaded as lighthouse-report artifact with JSON, HTML and median summary. Audit failures are advisory and do not block deployment. No public report upload. Absolute production URLs and external resources may hit live hosts; local server is not production CDN and scores are not field CWV. Manual no-deploy runs supported.
+
+## V1.5.1
+Deep diagnostics retain Lighthouse audit details and network/domain data in diagnostics.json. lighthouse-pages: auto selects homepage and up to two heuristic listing/article paths; or comma-separated relative paths (max 5, empty path means homepage). lighthouse-modes: mobile,desktop (default both). Existing lighthouse-runs default 3 per page/device/version. Reports include per-group medians, successful counts and failed runs. Missing audits are explicitly listed in JSON. Navigation-only unused code estimates are not deletion instructions. Local simulation limitations remain; diagnostics may contain URLs and DOM snippets. No site modifications.
