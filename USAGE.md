@@ -20,3 +20,6 @@ Supersedes the V1.2 global SRI guard: resolve static HTML integrity URLs against
 
 ## V1.3
 Sharp optimizes same-format images without resizing or renaming. JPEG quality 85 (lossy); PNG, WebP and AVIF use lossless encoding. GIF/SVG, files below 10 KiB, animated/multipage, non-sRGB/non-8-bit, metadata/profile/orientation and integrity-protected files are preserved. Output dimensions, format and alpha are checked; only smaller outputs are accepted. Failures retain original bytes. OPTIMIZE_IMAGES=false disables the image pass in the Node environment (not yet a workflow input). Reports include per-format counts, bytes and skip reasons. Review JPEG visual quality before production.
+
+## V1.3.1
+Reusable workflow inputs: image-mode (safe/default, balanced, aggressive), optimize-images, optimize-css, optimize-js, deploy-pages (boolean, default true). Safe retains V1.3 encoding policy; balanced JPEG 82/WebP 82/AVIF 60 with lossless PNG; aggressive JPEG 75/WebP 75/AVIF 45 and PNG palette up to 256 colors (lossy). All existing metadata, size, SRI and fallback checks remain. Invalid modes fail before processing. deploy-pages: false builds and uploads a Pages artifact without deploying. Existing callers need no changes. Review lossy image quality before production; no automatic perceptual quality metric. Source files are never overwritten.
