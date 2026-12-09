@@ -5,6 +5,21 @@ on:
       site-url:
         required: true
         type: string
+      image-mode:
+        type: string
+        default: safe
+      optimize-images:
+        type: boolean
+        default: true
+      optimize-css:
+        type: boolean
+        default: true
+      optimize-js:
+        type: boolean
+        default: true
+      deploy-pages:
+        type: boolean
+        default: true
 permissions:
   contents: read
   pages: write
@@ -31,11 +46,17 @@ jobs:
       - run: node optimizer/src/index.mjs website dist "$SITE_URL"
         env:
           SITE_URL: ${{ inputs.site-url }}
+          IMAGE_MODE: ${{ inputs.image-mode }}
+          OPTIMIZE_IMAGES: ${{ inputs.optimize-images }}
+          OPTIMIZE_CSS: ${{ inputs.optimize-css }}
+          OPTIMIZE_JS: ${{ inputs.optimize-js }}
       - uses: actions/configure-pages@v5
+        if: inputs.deploy-pages
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
   deploy:
+    if: inputs.deploy-pages
     needs: build
     runs-on: ubuntu-latest
     environment:
