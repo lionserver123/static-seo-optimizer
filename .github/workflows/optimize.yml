@@ -26,6 +26,12 @@ on:
       check-links:
         type: boolean
         default: true
+      lighthouse-check:
+        type: boolean
+        default: true
+      lighthouse-runs:
+        type: number
+        default: 3
 permissions:
   contents: read
   pages: write
@@ -63,6 +69,20 @@ jobs:
         with:
           name: seo-audit
           path: seo-audit.json
+      - name: Lighthouse before and after
+        if: inputs.lighthouse-check
+        continue-on-error: true
+        timeout-minutes: 20
+        run: node optimizer/src/lighthouse.mjs
+        env:
+          SITE_URL: ${{ inputs.site-url }}
+          LH_RUNS: ${{ inputs.lighthouse-runs }}
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.lighthouse-check
+        with:
+          name: lighthouse-report
+          path: lighthouse-report
+          if-no-files-found: warn
       - uses: actions/configure-pages@v5
         if: inputs.deploy-pages
       - uses: actions/upload-pages-artifact@v3
