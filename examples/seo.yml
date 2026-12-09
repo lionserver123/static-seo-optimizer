@@ -20,3 +20,5 @@ jobs:
       optimize-css: true
       optimize-js: true
       deploy-pages: true
+      check-sitemap: true
+      check-links: true
