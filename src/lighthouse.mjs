@@ -9,7 +9,29 @@ await fs.mkdir(report,{recursive:true});
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.woff2':'font/woff2','.woff':'font/woff','.avif':'image/avif'};
 const runs=Number(process.env.LH_RUNS||3);
 if(!Number.isInteger(runs)||runs<1||runs>5)throw Error('lighthouse-runs must be 1–5');
-const rows=[];
+const rows=[], diagnostics=[], failures=[];
+const modes=(process.env.LH_MODES||'mobile,desktop').split(',').map(s=>s.trim());
+if(modes.some(m=>!['mobile','desktop'].includes(m)))throw Error('Invalid lighthouse modes');
+const pages=(process.env.LH_PAGES||'auto').split(',').map(s=>s.trim());
+if(pages.length===1&&pages[0]==='auto'){
+ pages[0]='';
+ const files=[];
+ async function scan(dir,rel=''){for(const e of (await fs.readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){if(e.name.startsWith('.')||e.name.startsWith('wp-'))continue;const r=rel+e.name;if(e.isDirectory())await scan(path.join(dir,e.name),r+'/');else if(e.name.endsWith('.html'))files.push(r);}}
+ await scan('dist');
+ const listing=files.find(p=>/^(news|blog|articles)\.html$/.test(p))||files.find(p=>/^(category|tag|cate-populargame)\//.test(p));
+ const article=files.find(p=>p.includes('/')&&!/^(category|tag|cate-populargame|404|author|page)\b/.test(p)&&!p.endsWith('/index.html'));
+ for(const p of [listing,article])if(p&&!pages.includes(p))pages.push(p);
+}
+if(pages.length>5||pages.some(p=>p.startsWith('/')||p.includes('..')||/[?#\\\\]/.test(p)||/^[a-z]+:/i.test(p)))throw Error('Use up to five relative page paths');
+const auditIds=['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript','network-requests','third-party-summary','third-parties-insight','prioritize-lcp-image','lcp-lazy-loaded','uses-optimized-images','uses-responsive-images','modern-image-formats'];
+function diagnose(lhr){
+ const audits={};
+ for(const id of auditIds){const a=lhr.audits[id];if(a)audits[id]={title:a.title,score:a.score,displayValue:a.displayValue,numericValue:a.numericValue,details:a.details};}
+ const requests=lhr.audits['network-requests']?.details?.items||[];
+ const domains={};
+ for(const r of requests){try{const host=new URL(r.url).host;const d=domains[host]??={requests:0,transferBytes:0};d.requests++;d.transferBytes+=r.transferSize||0;}catch{}}
+ return {audits,missingAudits:auditIds.filter(id=>!audits[id]),domains};
+}
 for(const [label,dir] of [['before','website'],['after','dist']]){
  const root=path.resolve(dir);
  const server=http.createServer(async(req,res)=>{
@@ -27,29 +49,44 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
  });
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(4173,'127.0.0.1',resolve)});
  try{
-  const out=path.join(report,label);await fs.mkdir(out,{recursive:true});
-  const url='http://127.0.0.1:4173'+prefix;
-  for(let i=1;i<=runs;i++){
+  for(const mode of [...new Set(modes)])for(const [pageIndex,page] of pages.entries()){
+  const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
+  const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
+  for(let i=1;i<=runs;i++){try{
    const file=path.join(out,'run-'+i);
    await new Promise((resolve,reject)=>{
-    const child=spawn('npx',['--yes','--package=lighthouse@12.6.0','lighthouse',url,'--output=json','--output=html','--output-path='+file,'--chrome-flags=--headless --no-sandbox --disable-dev-shm-usage','--quiet'],{stdio:'inherit'});
+    const child=spawn('npx',['--yes','--package=lighthouse@12.6.0','lighthouse',url,...(mode==='desktop'?['--preset=desktop']:[]),'--output=json','--output=html','--output-path='+file,'--chrome-flags=--headless --no-sandbox --disable-dev-shm-usage','--quiet'],{stdio:'inherit'});
     child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error('Lighthouse exit '+code)));
    });
    const lhr=JSON.parse(await fs.readFile(file+'.report.json','utf8'));
    if(lhr.runtimeError)throw Error(lhr.runtimeError.message);
-   const row={label,run:i};
+   const row={label,mode,page,run:i};
    for(const k of ['performance','seo','accessibility','best-practices'])row[k]=lhr.categories[k]?.score==null?null:lhr.categories[k].score*100;
    for(const k of ['largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'])row[k]=lhr.audits[k]?.numericValue??null;
    rows.push(row);
+   diagnostics.push({label,mode,page,run:i,...diagnose(lhr)});
+  }catch(e){failures.push({label,mode,page,run:i,error:String(e)});console.warn('Lighthouse run failed',label,mode,page,i,String(e));}}
   }
  }finally{await new Promise(resolve=>server.close(resolve));}
 }
 const median=a=>{const b=a.filter(Number.isFinite).sort((x,y)=>x-y);return b.length?(b[Math.floor((b.length-1)/2)]+b[Math.floor(b.length/2)])/2:null};
-const keys=Object.keys(rows[0]).filter(k=>!['label','run'].includes(k));
-const lines=['## Lighthouse V1.5 — mobile lab, homepage','', '| Metric | Before median | After median |','|---|---:|---:|'];
-for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
-lines.push('','Local HTTP simulation; absolute production URLs and third-party requests may reach live hosts. Scores are lab measurements, not field CWV.');
-await fs.writeFile(path.join(report,'summary.json'),JSON.stringify(rows,null,2));
+const keys=['performance','seo','accessibility','best-practices','largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'];
+const lines=['## Lighthouse V1.5.1 — deep diagnostics',''];
+for(const mode of [...new Set(modes)])for(const page of pages){
+ lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
+ for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
+ for(const label of ['before','after']){
+ const group=diagnostics.filter(d=>d.label===label&&d.mode===mode&&d.page===page);
+ lines.push('',label+': '+group.length+'/'+runs+' successful runs');
+ const sorted=rows.filter(r=>r.label===label&&r.mode===mode&&r.page===page).sort((a,b)=>a['largest-contentful-paint']-b['largest-contentful-paint']);
+ const rep=group.find(d=>d.run===sorted[Math.floor(sorted.length/2)]?.run);
+ if(rep){for(const id of auditIds){const a=rep.audits[id];if(!a||id==='network-requests')continue;lines.push('- '+id+': '+(a.displayValue||'see JSON'));if(['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript'].includes(id)){const detail=JSON.stringify(a.details??{});lines.push('  - '+detail.slice(0,1800).replace(/[\r\n]/g,' '));}}const req=rep.audits['network-requests']?.details?.items||[];lines.push('- Network requests: '+req.length);for(const r of [...req].sort((a,b)=>(b.transferSize||0)-(a.transferSize||0)).slice(0,5))lines.push('  - '+r.transferSize+' bytes '+r.url);}
+ }
+}
+lines.push('','Failed runs: '+failures.length,'Local HTTP lab; absolute production URLs and third-party requests may reach live hosts. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
+await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({rows,failures,pages,modes},null,2));
+await fs.writeFile(path.join(report,'diagnostics.json'),JSON.stringify(diagnostics,null,2));
 await fs.writeFile(path.join(report,'summary.md'),lines.join('\n'));
-if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,lines.join('\n')+'\n');
+if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,lines.join('\n').slice(0,150000)+'\n');
 console.log(lines.join('\n'));
+if(failures.length)process.exitCode=1;
