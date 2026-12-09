@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -72,14 +73,15 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
    const target=path.resolve(root,rel);
    if(target!==root&&!target.startsWith(root+path.sep)){res.writeHead(403).end();return;}
    for(const f of [target,path.join(target,'index.html'),target+'.html']){
-    try{const st=await fs.stat(f);if(!st.isFile())continue;let data=await fs.readFile(f);const ext=path.extname(f).toLowerCase();
+    try{const real=await fs.realpath(f);if(!real.startsWith(root+path.sep))continue;const st=await fs.stat(real);if(!st.isFile())continue;let data=await fs.readFile(real);const ext=path.extname(f).toLowerCase();
     const originalBytes=data.length;
+    const originalSha256=createHash('sha256').update(data).digest('hex');
     if(['.html','.css','.js','.mjs','.json','.svg'].includes(ext)){
       const original=data.toString('utf8');
       const rewritten=rewriteText(original);
       if(rewritten!==original)data=Buffer.from(rewritten);
     }
-    served.set(u.pathname,{file:path.relative(root,f),status:200,originalBytes,servedBytes:data.length});
+    served.set(u.pathname,{file:path.relative(root,f),status:200,originalBytes,originalSha256,servedBytes:data.length,servedSha256:createHash('sha256').update(data).digest('hex')});
     res.writeHead(200,{'Content-Type':mime[ext]||(ext==='.mjs'?'text/javascript':'application/octet-stream'),'Cache-Control':'no-store'});res.end(data);return;}catch{}
    }
    res.writeHead(404).end();
