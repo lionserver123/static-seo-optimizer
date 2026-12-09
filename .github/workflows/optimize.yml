@@ -20,6 +20,12 @@ on:
       deploy-pages:
         type: boolean
         default: true
+      check-sitemap:
+        type: boolean
+        default: true
+      check-links:
+        type: boolean
+        default: true
 permissions:
   contents: read
   pages: write
@@ -50,6 +56,13 @@ jobs:
           OPTIMIZE_IMAGES: ${{ inputs.optimize-images }}
           OPTIMIZE_CSS: ${{ inputs.optimize-css }}
           OPTIMIZE_JS: ${{ inputs.optimize-js }}
+          CHECK_SITEMAP: ${{ inputs.check-sitemap }}
+          CHECK_LINKS: ${{ inputs.check-links }}
+          SEO_AUDIT_REPORT: seo-audit.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seo-audit
+          path: seo-audit.json
       - uses: actions/configure-pages@v5
         if: inputs.deploy-pages
       - uses: actions/upload-pages-artifact@v3
