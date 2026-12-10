@@ -35,3 +35,6 @@ Deep diagnostics retain Lighthouse audit details and network/domain data in diag
 
 ## V1.5.2
 Lighthouse serves website/ and dist/ independently, rewriting deployment-prefix absolute and protocol-relative URLs in text responses only. Source files and deployment artifacts are unchanged. resource-isolation.json records per-run local/external counts, live-site leaks, missing resources, served file paths and SHA-256 hashes before/after response rewriting. Runs with detected live-site leaks, missing local resources or unavailable network audit are excluded from medians. Third-party traffic remains live. Other site aliases, dynamically constructed URLs, browser execution errors and SRI changes are not fully covered; inspect full reports. Lighthouse remains nonblocking for deployment.
+
+## V1.5.3
+Local GET/POST /cdn-cgi/rum receives HTTP 204 without forwarding telemetry. Verification accepts only the recorded mock endpoint with observed 204; all other resource checks remain unchanged. Mocked requests are counted separately. summary.json rawRows and diagnostics.json retain metrics and diagnostics for isolation-invalid runs with valid=false; medians use verified rows only. Runtime failures may have no metrics. Production files are unchanged.
