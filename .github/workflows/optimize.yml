@@ -49,6 +49,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Require Lighthouse for Safe deployment
+        if: inputs.deploy-pages && inputs.lcp-mode == 'safe' && !inputs.lighthouse-check
+        run: exit 1
       - uses: actions/checkout@v4
         with:
           path: website
@@ -84,11 +87,12 @@ jobs:
             lcp-report.json
       - name: Lighthouse before and after
         if: inputs.lighthouse-check
-        continue-on-error: true
+        continue-on-error: ${{ !(inputs.deploy-pages && inputs.lcp-mode == 'safe') }}
         timeout-minutes: 90
         run: node optimizer/src/lighthouse.mjs
         env:
           SITE_URL: ${{ inputs.site-url }}
+          LH_ENFORCE_CLS: ${{ inputs.deploy-pages && inputs.lcp-mode == 'safe' }}
           LH_RUNS: ${{ inputs.lighthouse-runs }}
           LH_PAGES: ${{ inputs.lighthouse-pages }}
           LH_MODES: ${{ inputs.lighthouse-modes }}
