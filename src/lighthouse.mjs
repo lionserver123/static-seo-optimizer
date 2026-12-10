@@ -10,7 +10,7 @@ await fs.mkdir(report,{recursive:true});
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.woff2':'font/woff2','.woff':'font/woff','.avif':'image/avif'};
 const runs=Number(process.env.LH_RUNS||3);
 if(!Number.isInteger(runs)||runs<1||runs>5)throw Error('lighthouse-runs must be 1–5');
-const rows=[], diagnostics=[], failures=[], isolation=[];
+const rows=[], diagnostics=[], failures=[], isolation=[], rawRows=[];
 const localOrigin='http://127.0.0.1:4173';
 const ownPrefix=base.origin+prefix;
 function rewriteText(text){
@@ -26,7 +26,7 @@ function rewriteText(text){
 }
 function verifySources(lhr,served){
  const requests=lhr.audits['network-requests']?.details?.items;
- const result={local:0,external:0,liveSite:[],missing:[],unverified:[],servedFiles:[...served.values()]};
+ const result={local:0,external:0,mocked:[],liveSite:[],missing:[],unverified:[],servedFiles:[...served.values()]};
  if(!Array.isArray(requests)){result.unverified.push('network-requests audit unavailable');return result;}
  for(const r of requests){
   let u;try{u=new URL(r.url);}catch{continue;}
@@ -35,6 +35,7 @@ function verifySources(lhr,served){
   if(u.origin!==localOrigin){result.external++;continue;}
   result.local++;
   const entry=served.get(u.pathname);
+  if(u.pathname==='/cdn-cgi/rum'&&entry?.mock===true&&entry.status===204&&Number(r.statusCode)===204){result.mocked.push(r.url);continue;}
   if(!entry||entry.status!==200||Number(r.statusCode)>=400)result.missing.push(r.url);
  }
  if(!result.local)result.unverified.push('No local requests recorded');
@@ -68,6 +69,11 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
  const server=http.createServer(async(req,res)=>{
   try{
    const u=new URL(req.url,'http://localhost');
+   if(u.pathname==='/cdn-cgi/rum'&&['POST','GET'].includes(req.method)){
+    req.resume();
+    served.set(u.pathname,{mock:true,status:204,endpoint:'cloudflare-rum'});
+    res.writeHead(204,{'Cache-Control':'no-store'}).end();return;
+   }
    if(!u.pathname.startsWith(prefix)){res.writeHead(404).end();return;}
    const rel=decodeURIComponent(u.pathname.slice(prefix.length));
    const target=path.resolve(root,rel);
@@ -104,33 +110,34 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
    const verification=verifySources(lhr,served);
    const valid=!verification.liveSite.length&&!verification.missing.length&&!verification.unverified.length;
    isolation.push({label,mode,page,run:i,valid,...verification});
-   if(!valid)throw Error('Resource isolation failed: '+JSON.stringify({liveSite:verification.liveSite,missing:verification.missing,unverified:verification.unverified}));
    const row={label,mode,page,run:i};
    for(const k of ['performance','seo','accessibility','best-practices'])row[k]=lhr.categories[k]?.score==null?null:lhr.categories[k].score*100;
    for(const k of ['largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'])row[k]=lhr.audits[k]?.numericValue??null;
+   rawRows.push({...row,valid});
+   diagnostics.push({label,mode,page,run:i,valid,...diagnose(lhr)});
+   if(!valid)throw Error('Resource isolation failed: '+JSON.stringify({liveSite:verification.liveSite,missing:verification.missing,unverified:verification.unverified}));
    rows.push(row);
-   diagnostics.push({label,mode,page,run:i,...diagnose(lhr)});
   }catch(e){failures.push({label,mode,page,run:i,error:String(e)});console.warn('Lighthouse run failed',label,mode,page,i,String(e));}}
   }
  }finally{await new Promise(resolve=>server.close(resolve));}
 }
 const median=a=>{const b=a.filter(Number.isFinite).sort((x,y)=>x-y);return b.length?(b[Math.floor((b.length-1)/2)]+b[Math.floor(b.length/2)])/2:null};
 const keys=['performance','seo','accessibility','best-practices','largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'];
-const lines=['## Lighthouse V1.5.2 — isolated resource diagnostics',''];
+const lines=['## Lighthouse V1.5.3 — isolated resource diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
  for(const label of ['before','after']){
- const group=diagnostics.filter(d=>d.label===label&&d.mode===mode&&d.page===page);
+ const group=diagnostics.filter(d=>d.valid&&d.label===label&&d.mode===mode&&d.page===page);
  lines.push('',label+': '+group.length+'/'+runs+' successful runs');
  const sorted=rows.filter(r=>r.label===label&&r.mode===mode&&r.page===page).sort((a,b)=>a['largest-contentful-paint']-b['largest-contentful-paint']);
  const rep=group.find(d=>d.run===sorted[Math.floor(sorted.length/2)]?.run);
  if(rep){for(const id of auditIds){const a=rep.audits[id];if(!a||id==='network-requests')continue;lines.push('- '+id+': '+(a.displayValue||'see JSON'));if(['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript'].includes(id)){const detail=JSON.stringify(a.details??{});lines.push('  - '+detail.slice(0,1800).replace(/[\r\n]/g,' '));}}const req=rep.audits['network-requests']?.details?.items||[];lines.push('- Network requests: '+req.length);for(const r of [...req].sort((a,b)=>(b.transferSize||0)-(a.transferSize||0)).slice(0,5))lines.push('  - '+r.transferSize+' bytes '+r.url);}
  }
 }
-lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
+lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
 await fs.writeFile(path.join(report,'resource-isolation.json'),JSON.stringify(isolation,null,2));
-await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({rows,failures,pages,modes},null,2));
+await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({rows,rawRows,failures,pages,modes},null,2));
 await fs.writeFile(path.join(report,'diagnostics.json'),JSON.stringify(diagnostics,null,2));
 await fs.writeFile(path.join(report,'summary.md'),lines.join('\n'));
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,lines.join('\n').slice(0,150000)+'\n');
