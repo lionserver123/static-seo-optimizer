@@ -4,12 +4,16 @@ import { minify } from 'html-minifier-terser';
 import { transform } from 'lightningcss';
 import { minify as minifyJS } from 'terser';
 import sharp from 'sharp';
+import { optimizeLcp } from './lcp.mjs';
 import { audit } from './audit.mjs';
 import * as cheerio from 'cheerio';
 const [source, output, site] = process.argv.slice(2);
 if (!source || !output || !site) throw Error('Usage: node src/index.mjs SOURCE OUTPUT SITE_URL');
 const root=path.resolve(source), dest=path.resolve(output), base=new URL(site.endsWith('/')?site:site+'/');
 if(root===dest || dest.startsWith(root+path.sep) || root.startsWith(dest+path.sep)) throw Error('Use separate directories');
+const lcpMode=process.env.LCP_MODE??'audit';
+if(!['off','audit','safe'].includes(lcpMode))throw Error('Invalid LCP_MODE');
+const lcpReport=[];
 const excluded=new Set(['.git','.github','node_modules']);
 let count=0,before=0,after=0; const warnings=[], stats={}, categories={};
 const bump=(o,k)=>o[k]=(o[k]||0)+1;
@@ -174,7 +178,9 @@ async function walk(dir){
   if($('script[src]').toArray().some(el=>/wp-emoji|twemoji/i.test($(el).attr('src')||''))||html.includes('wpEmojiSettings'))bump(stats,'Pages with possible emoji loader (retained)');
   let cleaned=html;
   for(const [start,end] of cuts.sort((a,b)=>b[0]-a[0]))cleaned=cleaned.slice(0,start)+cleaned.slice(end);
-  const result=await minify(cleaned,{collapseWhitespace:true,conservativeCollapse:true,removeComments:false,removeOptionalTags:false,minifyCSS:false,minifyJS:false});
+  const lcp=await optimizeLcp(cleaned,{root,rel,base,protectedPaths,uncertainIntegrity,mode:lcpMode});
+  const {html:lcpHtml,...decision}=lcp;lcpReport.push({page:rel,...decision});bump(stats,'LCP: '+decision.reason);
+  const result=await minify(lcpHtml,{collapseWhitespace:true,conservativeCollapse:true,removeComments:false,removeOptionalTags:false,minifyCSS:false,minifyJS:false});
   before+=Buffer.byteLength(html);after+=Buffer.byteLength(result);count++;
   await fs.writeFile(dst,result);
  }
@@ -186,6 +192,7 @@ const technical=auditEnabled?await audit(dest,base,{sitemap:process.env.CHECK_SI
 const technicalKinds={};
 for(const issue of technical.issues)bump(technicalKinds,issue.kind);
 if(process.env.SEO_AUDIT_REPORT)await fs.writeFile(process.env.SEO_AUDIT_REPORT,JSON.stringify(technical,null,2));
-const report=['## Static SEO report V1.4','Image mode: '+imageMode,'Optimization switches: CSS='+ (process.env.OPTIMIZE_CSS!=='false')+', JS='+ (process.env.OPTIMIZE_JS!=='false')+', images='+ (process.env.OPTIMIZE_IMAGES!=='false'),'HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS/images preserved']:[]),'### Image assets',...Object.entries(images).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- Image total bytes: '+Object.values(images).reduce((n,a)=>n+a.before,0)+' → '+Object.values(images).reduce((n,a)=>n+a.after,0),'### Image skip reasons',...Object.entries(imageReasons).map(([k,v])=>'- '+k+': '+v),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Technical SEO audit','- Enabled: '+auditEnabled,'- Technical issues: '+technical.issues.length,...Object.entries(technical.counts).map(([k,v])=>'- '+k+': '+v),...Object.entries(technicalKinds).map(([k,v])=>'- '+k+': '+v),'### Technical issue examples (first 100)',...technical.issues.slice(0,100).map(x=>'- '+JSON.stringify(x)),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
+if(process.env.LCP_REPORT)await fs.writeFile(process.env.LCP_REPORT,JSON.stringify({mode:lcpMode,pages:lcpReport},null,2));
+const report=['## Static SEO report V1.6','LCP mode: '+lcpMode,'Image mode: '+imageMode,'Optimization switches: CSS='+ (process.env.OPTIMIZE_CSS!=='false')+', JS='+ (process.env.OPTIMIZE_JS!=='false')+', images='+ (process.env.OPTIMIZE_IMAGES!=='false'),'HTML files: '+count,'HTML bytes: '+before+' → '+after,'Warnings: '+warnings.length,'### CSS / JS assets',...Object.entries(assets).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- SRI external references: '+integrityStats.external,'- SRI local references: '+integrityStats.local,'- SRI protected files: '+protectedPaths.size,'- SRI unresolved references: '+integrityStats.unresolved,...(uncertainIntegrity?['- Unresolved integrity reference: all CSS/JS/images preserved']:[]),'### Image assets',...Object.entries(images).map(([k,a])=>'- '+k.toUpperCase()+': '+a.files+' files; '+a.optimized+' optimized; '+a.skipped+' skipped; '+a.failed+' fallback; '+a.before+' → '+a.after+' bytes'),'- Image total bytes: '+Object.values(images).reduce((n,a)=>n+a.before,0)+' → '+Object.values(images).reduce((n,a)=>n+a.after,0),'### Image skip reasons',...Object.entries(imageReasons).map(([k,v])=>'- '+k+': '+v),'### Cleanup / observations',...Object.entries(stats).map(([k,v])=>'- '+k+': '+v),'### Technical SEO audit','- Enabled: '+auditEnabled,'- Technical issues: '+technical.issues.length,...Object.entries(technical.counts).map(([k,v])=>'- '+k+': '+v),...Object.entries(technicalKinds).map(([k,v])=>'- '+k+': '+v),'### Technical issue examples (first 100)',...technical.issues.slice(0,100).map(x=>'- '+JSON.stringify(x)),'### Warning categories',...Object.entries(categories).map(([k,v])=>'- '+k+': '+v),'### Warning examples (first 100)',...warnings.slice(0,100).map(x=>'- '+x)].join('\n');
 console.log(report);
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,report+'\n');
