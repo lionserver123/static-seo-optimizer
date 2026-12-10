@@ -44,3 +44,6 @@ lcp-mode: audit (default), safe (apply), off. Static first-section heuristics, s
 
 ## V1.6.1
 Candidate-level priority, exact Bricks ID and initial Splide/Swiper slide detection (explicit JSON configuration, start zero, one slide per view), linked local CSS and inline style parsing via PostCSS. Only simple URL backgrounds and simple width media conditions are supported; ambiguous rules and conflicting existing preloads are skipped. Existing high priority on unrelated images no longer blocks the entire page. No slider JS or lazy loader changes. Static heuristics do not reproduce the full CSS cascade or runtime viewport; validate in Lighthouse and browser. Audit remains default.
+
+## V1.6.2
+Safe mode restores validated Bricks SVG-placeholder data-src/data-srcset/data-sizes for the single LCP candidate, removes bricks-lazy-hidden only on its ancestor chain within the first section, and adds a fixed-height initial Splide CSS fallback for explicit uniform pixel heights. Audit reports proposed changes only. Autoplay is diagnosed but unchanged pending runtime validation. Render safety report includes median LCP phases and CLS; Safe deployment requires Lighthouse and blocks on failed isolation or incomplete CLS data, after CLS >0.1 or increase >0.02. This is a sampled lab gate, not a visual regression guarantee. Audit deployment behavior unchanged.
