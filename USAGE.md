@@ -38,3 +38,6 @@ Lighthouse serves website/ and dist/ independently, rewriting deployment-prefix 
 
 ## V1.5.3
 Local GET/POST /cdn-cgi/rum receives HTTP 204 without forwarding telemetry. Verification accepts only the recorded mock endpoint with observed 204; all other resource checks remain unchanged. Mocked requests are counted separately. summary.json rawRows and diagnostics.json retain metrics and diagnostics for isolation-invalid runs with valid=false; medians use verified rows only. Runtime failures may have no metrics. Production files are unchanged.
+
+## V1.6
+lcp-mode: audit (default), safe (apply), off. Static first-section heuristics, single candidate only; local raster URLs validated; existing high priority/preloads, base/CSP, integrity uncertainty, picture, slider and ambiguous candidates skipped. Responsive width srcset requires sizes and all local files. Inline background-image URL only; external CSS and slider backgrounds not inferred. Safe adds one preload and image fetchpriority, changes explicit lazy to eager. Audit records candidates without changing HTML. lcp-report.json is included in seo-audit artifact. No actual viewport measurement; validate with Lighthouse and browser before deployment.
