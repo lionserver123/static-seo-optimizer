@@ -64,7 +64,7 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
    if(!exact)continue;
    for(const d of r.ds){const m=d.value.match(/^url\(\s*(['"]?)([^'")]+)\1\s*\)$/i);
     if(!m||d.important||r.media.length>1||r.media.some(x=>!simpleMedia(x)))return [];
-    const src=new URL(m[2].trim(),r.url).href;if(!await local(src))return [];
+    let src;try{src=new URL(m[2].trim(),r.url).href;}catch{return [];}if(!await local(src))return [];
     matches.push({src,media:r.media[0]||''});
    }
   }
@@ -72,7 +72,7 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
   if(unique.length===1&&!unique[0].media)return unique;
   if(unique.length===2){
    const plain=unique.find(x=>!x.media),conditional=unique.find(x=>x.media);
-   if(plain&&conditional){const m=conditional.media.match(/(min|max)-width\s*:\s*(\d+(?:\.\d+)?)px/i);if(m)return [{...plain,media:m[1]==='max'?'(width > '+m[2]+'px)':'(width < '+m[2]+'px)'},conditional];}
+   if(plain&&conditional&&matches.findIndex(x=>x.media)>matches.findLastIndex(x=>!x.media)){const m=conditional.media.match(/(min|max)-width\s*:\s*(\d+(?:\.\d+)?)px/i);if(m)return [{...plain,media:m[1]==='max'?'(width > '+m[2]+'px)':'(width < '+m[2]+'px)'},conditional];}
   }
   return [];
  }
