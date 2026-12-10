@@ -38,6 +38,9 @@ on:
       lighthouse-modes:
         type: string
         default: mobile,desktop
+      lcp-mode:
+        type: string
+        default: audit
 permissions:
   contents: read
   pages: write
@@ -71,10 +74,14 @@ jobs:
           CHECK_SITEMAP: ${{ inputs.check-sitemap }}
           CHECK_LINKS: ${{ inputs.check-links }}
           SEO_AUDIT_REPORT: seo-audit.json
+          LCP_MODE: ${{ inputs.lcp-mode }}
+          LCP_REPORT: lcp-report.json
       - uses: actions/upload-artifact@v4
         with:
           name: seo-audit
-          path: seo-audit.json
+          path: |
+            seo-audit.json
+            lcp-report.json
       - name: Lighthouse before and after
         if: inputs.lighthouse-check
         continue-on-error: true
