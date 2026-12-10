@@ -41,3 +41,6 @@ Local GET/POST /cdn-cgi/rum receives HTTP 204 without forwarding telemetry. Veri
 
 ## V1.6
 lcp-mode: audit (default), safe (apply), off. Static first-section heuristics, single candidate only; local raster URLs validated; existing high priority/preloads, base/CSP, integrity uncertainty, picture, slider and ambiguous candidates skipped. Responsive width srcset requires sizes and all local files. Inline background-image URL only; external CSS and slider backgrounds not inferred. Safe adds one preload and image fetchpriority, changes explicit lazy to eager. Audit records candidates without changing HTML. lcp-report.json is included in seo-audit artifact. No actual viewport measurement; validate with Lighthouse and browser before deployment.
+
+## V1.6.1
+Candidate-level priority, exact Bricks ID and initial Splide/Swiper slide detection (explicit JSON configuration, start zero, one slide per view), linked local CSS and inline style parsing via PostCSS. Only simple URL backgrounds and simple width media conditions are supported; ambiguous rules and conflicting existing preloads are skipped. Existing high priority on unrelated images no longer blocks the entire page. No slider JS or lazy loader changes. Static heuristics do not reproduce the full CSS cascade or runtime viewport; validate in Lighthouse and browser. Audit remains default.
