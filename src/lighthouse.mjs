@@ -1,3 +1,4 @@
+import {probe} from './render-probe.mjs';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -10,6 +11,7 @@ await fs.mkdir(report,{recursive:true});
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.woff2':'font/woff2','.woff':'font/woff','.avif':'image/avif'};
 const runs=Number(process.env.LH_RUNS||3);
 if(!Number.isInteger(runs)||runs<1||runs>5)throw Error('lighthouse-runs must be 1–5');
+const probes=[];
 const rows=[], diagnostics=[], failures=[], isolation=[], rawRows=[];
 const localOrigin='http://127.0.0.1:4173';
 const ownPrefix=base.origin+prefix;
@@ -54,7 +56,7 @@ if(pages.length===1&&pages[0]==='auto'){
  for(const p of [listing,article])if(p&&!pages.includes(p))pages.push(p);
 }
 if(pages.length>5||pages.some(p=>p.startsWith('/')||p.includes('..')||/[?#\\\\]/.test(p)||/^[a-z]+:/i.test(p)))throw Error('Use up to five relative page paths');
-const auditIds=['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript','network-requests','third-party-summary','third-parties-insight','prioritize-lcp-image','lcp-lazy-loaded','uses-optimized-images','uses-responsive-images','modern-image-formats'];
+const auditIds=['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript','network-requests','third-party-summary','third-parties-insight','prioritize-lcp-image','lcp-lazy-loaded','uses-optimized-images','uses-responsive-images','modern-image-formats','layout-shift-elements','cls-culprits-insight'];
 function diagnose(lhr){
  const audits={};
  for(const id of auditIds){const a=lhr.audits[id];if(a)audits[id]={title:a.title,score:a.score,displayValue:a.displayValue,numericValue:a.numericValue,details:a.details};}
@@ -98,6 +100,7 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
   for(const mode of [...new Set(modes)])for(const [pageIndex,page] of pages.entries()){
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
+  if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode)});}catch(e){probes.push({label,mode,page,error:String(e)});}}
   for(let i=1;i<=runs;i++){try{
    served.clear();
    const file=path.join(out,'run-'+i);
@@ -136,7 +139,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.6.2 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.6.3 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -150,6 +153,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
 }
 lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
 lines.push('','### Render safety',...renderSafety.map(r=>'- '+r.mode+' / '+(r.page||'homepage')+': '+JSON.stringify(r)));
+await fs.writeFile(path.join(report,'render-probe.json'),JSON.stringify(probes,null,2));
 await fs.writeFile(path.join(report,'render-safety.json'),JSON.stringify(renderSafety,null,2));
 if(process.env.LH_ENFORCE_CLS==='true'&&renderSafety.some(r=>!r.pass)){console.error('CLS safety gate failed');process.exitCode=1;}
 await fs.writeFile(path.join(report,'resource-isolation.json'),JSON.stringify(isolation,null,2));
