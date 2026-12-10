@@ -19,6 +19,10 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  const main=$('main').first();if(!main.length)return skip('No main');
  const section=main.find('section').first();if(!section.length)return skip('No first section');
  const candidates=[];
+ const renderActions=[];
+ const renderNotes=[];
+ const renderEdits=[];
+ const replaceAttr=(el,key,value)=>{const a=el.sourceCodeLocation?.startTag?.attrs?.[key];if(!a)return false;renderEdits.push([a.startOffset,a.endOffset,value===null?'':key+'="'+esc(value)+'"']);return true;};
  const sliders=section.find('.splide,.swiper').toArray();
  let slide=null,sliderKind=null;
  if(sliders.length===1){
@@ -77,12 +81,12 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
   return [];
  }
  for(const el of scope.find('img').toArray()){
-  const n=$(el),src=n.attr('src'),w=Number(n.attr('width')),h=Number(n.attr('height'));
-  if(!src||w<640||h<240||!Number.isFinite(w*h)||!eligible(n)||n.closest('[data-src],[data-lazy-src]').length||n.attr('integrity')!==undefined||n.attr('crossorigin')!==undefined||n.attr('referrerpolicy')!==undefined||n.attr('data-srcset')!==undefined)continue;
+  const n=$(el),lazy=n.hasClass('bricks-lazy-hidden')&&n.attr('data-type')==='string'&&/^data:image\/svg\+xml,/i.test(n.attr('src')||'')&&!!n.attr('data-src')&&!n.attr('srcset')&&!n.attr('sizes'),src=lazy?n.attr('data-src'):n.attr('src'),w=Number(n.attr('width')),h=Number(n.attr('height'));
+  if(!src||w<640||h<240||!Number.isFinite(w*h)||!eligible(n)||(!lazy&&n.closest('[data-src],[data-lazy-src]').length)||n.attr('integrity')!==undefined||n.attr('crossorigin')!==undefined||n.attr('referrerpolicy')!==undefined||(!lazy&&n.attr('data-srcset')!==undefined))continue;
   if(!await local(src))continue;
-  const ss=n.attr('srcset'),sizes=n.attr('sizes');
+  const ss=lazy?n.attr('data-srcset'):n.attr('srcset'),sizes=lazy?n.attr('data-sizes'):n.attr('sizes');if(lazy&&Boolean(ss)!==Boolean(sizes))continue;
   if(ss!==undefined){if(!sizes||!ss.trim()||ss.includes('data:'))continue;let ok=true;for(const part of ss.split(',')){const m=part.trim().match(/^(\S+)\s+([1-9]\d*)w$/);if(!m||!await local(m[1])){ok=false;break;}}if(!ok)continue;}
-  candidates.push({el,src,ss,sizes,kind:'img'});
+  candidates.push({el,src,ss,sizes,lazy,kind:'img'});
  }
  if(!candidates.length){
   for(const el of [scope[0],...scope.find('[id],[style]').toArray()]){
@@ -103,11 +107,43 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  if(matching.length&&matching.length!==variants.length)return skip('Partial existing preload');
  const otherHigh=$('img[fetchpriority="high" i]').toArray().filter(el=>el!==c.el);
  if(otherHigh.some(el=>!$(el).attr('data-src')&&section.find('img').toArray().includes(el)))return skip('Competing first-section priority');
- const details={candidate:c.src,kind:c.kind,variants,slider:sliderKind,existingPriority:$(c.el).attr('fetchpriority')||null,existingPreloads:matching.length};
+ // Only alter the chosen element and its ancestor chain within the first section.
+ const chain=[c.el,...$(c.el).parents().toArray()];
+ for(const el of chain){
+  const n=$(el);
+  if(n.hasClass('bricks-lazy-hidden')&&!n.is('[data-src],[data-srcset],[data-lazy-src]')&&!n.is('[hidden],[aria-hidden="true"]')){
+   if(replaceAttr(el,'class',(n.attr('class')||'').split(/\s+/).filter(x=>x!=='bricks-lazy-hidden').join(' ')))renderActions.push('Reveal '+(n.attr('id')||el.name));
+  }
+  if(el===section[0])break;
+ }
+ if(c.lazy){
+  const n=$(c.el);
+  if(!replaceAttr(c.el,'src',c.src))return skip('Missing lazy source offsets');
+  for(const [from,to] of [['data-srcset','srcset'],['data-sizes','sizes']]){
+   const a=loc.attrs?.[from];if(a)renderEdits.push([a.startOffset,a.endOffset,to+'="'+esc(n.attr(from))+'"']);
+  }
+  for(const k of ['data-src','data-type'])replaceAttr(c.el,k,null);
+  replaceAttr(c.el,'class',(n.attr('class')||'').split(/\s+/).filter(x=>x!=='bricks-lazy-hidden').join(' '));
+  renderActions.push('Restore Bricks image source');
+ }
+ // Explicit fixed-height single-slide Splide only. CSS fallback stops at initialization.
+ let fallback='';
+ if(sliderKind==='splide'&&slide===c.el){
+  const slider=$(sliders[0]),id=slider.attr('id'),sid=$(slide).attr('id');
+  const cfg=JSON.parse(slider.attr('data-splide'));
+  const heights=[cfg.height,...Object.values(cfg.breakpoints||{}).map(b=>b.height).filter(Boolean)];
+  if(/^brxe-[a-z0-9]+$/i.test(id||'')&&/^brxe-[a-z0-9]+$/i.test(sid||'')&&heights.every(h=>h===cfg.height)&&/^\d+px$/.test(cfg.height||'')&&Number.parseInt(cfg.height)>0&&Number.parseInt(cfg.height)<=1200&&cfg.direction!=='ttb'){
+   const sel='#'+id+':not(.is-initialized)';
+   fallback='<style data-seo-first-paint>'+sel+'{visibility:visible;min-height:'+cfg.height+'}'+sel+' .splide__track{overflow:hidden}'+sel+' .splide__list{display:flex;height:'+cfg.height+'}'+sel+' #'+sid+'{flex:0 0 100%;height:'+cfg.height+'}</style>';
+   renderActions.push('Fixed-height Splide initial visibility');
+   if(cfg.autoplay===true||Object.values(cfg.breakpoints||{}).some(b=>b.autoplay===true))renderNotes.push('Autoplay delay requires opt-in runtime experiment; unchanged');
+  }else renderNotes.push('Splide fallback skipped: nonuniform or unknown geometry');
+ }
+ const details={renderActions,renderNotes,candidate:c.src,kind:c.kind,variants,slider:sliderKind,existingPriority:$(c.el).attr('fetchpriority')||null,existingPreloads:matching.length};
  if(mode==='audit')return {html,reason:'Audit candidate',...details};
  let link='<link rel="preload" as="image" fetchpriority="high" '+(c.ss?'imagesrcset="'+esc(c.ss)+'" imagesizes="'+esc(c.sizes)+'"':'href="'+esc(c.src)+'"')+'>';
  if(c.variants)link=variants.map(v=>'<link rel="preload" as="image" fetchpriority="high" href="'+esc(v.src)+'"'+(v.media?' media="'+esc(v.media)+'"':'')+'>').join('');
- const edits=matching.length?[]:[[head,head,link]];
+ const edits=[...renderEdits];if(!matching.length||fallback)edits.push([head,head,(matching.length?'':link)+fallback]);
  if(c.kind==='img'){
   const loading=loc.attrs?.loading;
   if(loading&&$(c.el).attr('loading')==='lazy')edits.push([loading.startOffset,loading.endOffset,'loading="eager"']);
