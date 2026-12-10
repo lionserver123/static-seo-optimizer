@@ -123,7 +123,20 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
 }
 const median=a=>{const b=a.filter(Number.isFinite).sort((x,y)=>x-y);return b.length?(b[Math.floor((b.length-1)/2)]+b[Math.floor(b.length/2)])/2:null};
 const keys=['performance','seo','accessibility','best-practices','largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'];
-const lines=['## Lighthouse V1.5.3 — isolated resource diagnostics',''];
+const renderSafety=[];
+for(const mode of [...new Set(modes)])for(const page of pages){
+ const groups=['before','after'].map(label=>rows.filter(r=>r.label===label&&r.mode===mode&&r.page===page));
+ const cls=groups.map(g=>median(g.map(r=>r['cumulative-layout-shift'])));
+ const phases=['before','after'].map(label=>{
+  const g=diagnostics.filter(d=>d.valid&&d.label===label&&d.mode===mode&&d.page===page);
+  const values={};for(const d of g){const items=d.audits['largest-contentful-paint-element']?.details?.items||[];for(const t of items)for(const v of t.items||[])if(v.phase&&Number.isFinite(v.timing))(values[v.phase]??=[]).push(v.timing);}
+  return Object.fromEntries(Object.entries(values).map(([k,v])=>[k,median(v)]));
+ });
+ const complete=groups.every(g=>g.length===runs&&g.every(r=>Number.isFinite(r['cumulative-layout-shift'])));
+ const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
+ renderSafety.push({mode,page,cls,phases,complete,pass});
+}
+const lines=['## Lighthouse V1.6.2 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -136,6 +149,9 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  }
 }
 lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
+lines.push('','### Render safety',...renderSafety.map(r=>'- '+r.mode+' / '+(r.page||'homepage')+': '+JSON.stringify(r)));
+await fs.writeFile(path.join(report,'render-safety.json'),JSON.stringify(renderSafety,null,2));
+if(process.env.LH_ENFORCE_CLS==='true'&&renderSafety.some(r=>!r.pass)){console.error('CLS safety gate failed');process.exitCode=1;}
 await fs.writeFile(path.join(report,'resource-isolation.json'),JSON.stringify(isolation,null,2));
 await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({rows,rawRows,failures,pages,modes},null,2));
 await fs.writeFile(path.join(report,'diagnostics.json'),JSON.stringify(diagnostics,null,2));
