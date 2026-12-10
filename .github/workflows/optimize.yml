@@ -38,6 +38,12 @@ on:
       lighthouse-modes:
         type: string
         default: mobile,desktop
+      render-experiment:
+        type: string
+        default: preload
+      render-probe:
+        type: boolean
+        default: false
       lcp-mode:
         type: string
         default: audit
@@ -49,6 +55,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Block experimental deployment
+        if: inputs.deploy-pages && inputs.render-experiment != 'preload'
+        run: exit 1
       - name: Require Lighthouse for Safe deployment
         if: inputs.deploy-pages && inputs.lcp-mode == 'safe' && !inputs.lighthouse-check
         run: exit 1
@@ -77,6 +86,7 @@ jobs:
           CHECK_SITEMAP: ${{ inputs.check-sitemap }}
           CHECK_LINKS: ${{ inputs.check-links }}
           SEO_AUDIT_REPORT: seo-audit.json
+          RENDER_EXPERIMENT: ${{ inputs.render-experiment }}
           LCP_MODE: ${{ inputs.lcp-mode }}
           LCP_REPORT: lcp-report.json
       - uses: actions/upload-artifact@v4
@@ -85,6 +95,10 @@ jobs:
           path: |
             seo-audit.json
             lcp-report.json
+      - name: Install probe browser
+        if: inputs.render-probe && inputs.lighthouse-check
+        working-directory: optimizer
+        run: npx playwright install --with-deps chromium
       - name: Lighthouse before and after
         if: inputs.lighthouse-check
         continue-on-error: ${{ !(inputs.deploy-pages && inputs.lcp-mode == 'safe') }}
@@ -93,6 +107,7 @@ jobs:
         env:
           SITE_URL: ${{ inputs.site-url }}
           LH_ENFORCE_CLS: ${{ inputs.deploy-pages && inputs.lcp-mode == 'safe' }}
+          LH_RENDER_PROBE: ${{ inputs.render-probe }}
           LH_RUNS: ${{ inputs.lighthouse-runs }}
           LH_PAGES: ${{ inputs.lighthouse-pages }}
           LH_MODES: ${{ inputs.lighthouse-modes }}
