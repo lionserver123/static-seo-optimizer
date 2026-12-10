@@ -135,6 +135,12 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
   if(/^brxe-[a-z0-9]+$/i.test(id||'')&&/^brxe-[a-z0-9]+$/i.test(sid||'')&&heights.every(h=>h===cfg.height)&&/^\d+px$/.test(cfg.height||'')&&Number.parseInt(cfg.height)>0&&Number.parseInt(cfg.height)<=1200&&cfg.direction!=='ttb'){
    const sel='#'+id+':not(.is-initialized)';
    fallback='<style data-seo-first-paint>'+sel+'{visibility:visible;min-height:'+cfg.height+'}'+sel+' .splide__track{overflow:hidden}'+sel+' .splide__list{display:flex;height:'+cfg.height+'}'+sel+' #'+sid+'{flex:0 0 100%;height:'+cfg.height+'}</style>';
+   // Bricks slide selectors may only match after Splide adds its slide class.
+   if(c.kind==='css-background'){
+    const safeCssUrl=v=>JSON.stringify(v.src).replaceAll('<','%3C');
+    const rules=variants.map(v=>{const rule=sel+' #'+sid+'{background-image:url('+safeCssUrl(v)+')}';return v.media?'@media '+v.media+'{'+rule+'}':rule;}).join('');
+    fallback=fallback.replace('</style>',rules+'</style>');
+   }
    renderActions.push('Fixed-height Splide initial visibility');
    if(cfg.autoplay===true||Object.values(cfg.breakpoints||{}).some(b=>b.autoplay===true))renderNotes.push('Autoplay delay requires opt-in runtime experiment; unchanged');
   }else renderNotes.push('Splide fallback skipped: nonuniform or unknown geometry');
