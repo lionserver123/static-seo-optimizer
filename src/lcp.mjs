@@ -4,7 +4,9 @@ import postcss from 'postcss';
 import * as cheerio from 'cheerio';
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
 export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIntegrity,mode}){
- const skip=reason=>({html,reason});
+ const experiment=process.env.RENDER_EXPERIMENT||'preload';
+ if(!['preload','reveal','first-paint','autoplay'].includes(experiment))throw Error('Invalid render experiment');
+ const skip=reason=>({html,reason,experiment});
  if(mode==='off')return skip('Disabled');
  if(uncertainIntegrity||protectedPaths.has(rel))return skip('Integrity protected');
  const $=cheerio.load(html,{sourceCodeLocationInfo:true});
@@ -96,7 +98,10 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
    else if(!style.match(/background\s*:/i)){const variants=await background(el);if(variants.length)candidates.push({el,src:variants[0].src,variants,kind:'css-background'});}
   }
  }
- if(candidates.length!==1)return skip(candidates.length?'Ambiguous candidates':'No confident candidate');
+ if(!candidates.length)return skip('No confident candidate');
+ const ranked=candidates.map((c,i)=>({c,score:(c.el===slide?100:0)+($(c.el).attr('fetchpriority')==='high'?40:0)+(c.kind==='img'?Math.min(30,Math.log2(Number($(c.el).attr('width'))*Number($(c.el).attr('height'))||1)):0),order:i})).sort((a,b)=>b.score-a.score||a.order-b.order);
+ if(ranked.length>1&&(experiment==='preload'||ranked[0].score-ranked[1].score<25))return {...skip('Ambiguous candidates'),ranking:ranked.map(x=>({src:x.c.src,score:x.score}))};
+ candidates.splice(0,candidates.length,ranked[0].c);
  const c=candidates[0];const head=$('head')[0]?.sourceCodeLocation?.endTag?.startOffset;
  const loc=c.el.sourceCodeLocation?.startTag;if(!Number.isInteger(head)||!loc)return skip('Missing source offsets');
  const existing=$('link[rel~="preload"][as="image" i]').toArray();
@@ -109,14 +114,14 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  if(otherHigh.some(el=>!$(el).attr('data-src')&&section.find('img').toArray().includes(el)))return skip('Competing first-section priority');
  // Only alter the chosen element and its ancestor chain within the first section.
  const chain=[c.el,...$(c.el).parents().toArray()];
- for(const el of chain){
+ if(experiment!=='preload')for(const el of chain){
   const n=$(el);
   if(n.hasClass('bricks-lazy-hidden')&&!n.is('[data-src],[data-srcset],[data-lazy-src]')&&!n.is('[hidden],[aria-hidden="true"]')){
    if(replaceAttr(el,'class',(n.attr('class')||'').split(/\s+/).filter(x=>x!=='bricks-lazy-hidden').join(' ')))renderActions.push('Reveal '+(n.attr('id')||el.name));
   }
   if(el===section[0])break;
  }
- if(c.lazy){
+ if(c.lazy&&experiment!=='preload'){
   const n=$(c.el);
   if(!replaceAttr(c.el,'src',c.src))return skip('Missing lazy source offsets');
   for(const [from,to] of [['data-srcset','srcset'],['data-sizes','sizes']]){
@@ -128,11 +133,11 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  }
  // Explicit fixed-height single-slide Splide only. CSS fallback stops at initialization.
  let fallback='';
- if(sliderKind==='splide'&&slide===c.el){
+ if(['first-paint','autoplay'].includes(experiment)&&sliderKind==='splide'&&slide===c.el){
   const slider=$(sliders[0]),id=slider.attr('id'),sid=$(slide).attr('id');
   const cfg=JSON.parse(slider.attr('data-splide'));
   const heights=[cfg.height,...Object.values(cfg.breakpoints||{}).map(b=>b.height).filter(Boolean)];
-  if(/^brxe-[a-z0-9]+$/i.test(id||'')&&/^brxe-[a-z0-9]+$/i.test(sid||'')&&heights.every(h=>h===cfg.height)&&/^\d+px$/.test(cfg.height||'')&&Number.parseInt(cfg.height)>0&&Number.parseInt(cfg.height)<=1200&&cfg.direction!=='ttb'){
+  if(/^brxe-[a-z0-9]+$/i.test(id||'')&&/^brxe-[a-z0-9]+$/i.test(sid||'')&&heights.every(h=>h===cfg.height)&&/^\d+px$/.test(cfg.height||'')&&Number.parseInt(cfg.height)>0&&Number.parseInt(cfg.height)<=1200&&cfg.direction!=='ttb'&&!cfg.autoHeight&&!Object.values(cfg.breakpoints||{}).some(b=>b.autoHeight)){
    const sel='#'+id+':not(.is-initialized)';
    fallback='<style data-seo-first-paint>'+sel+'{visibility:visible;min-height:'+cfg.height+'}'+sel+' .splide__track{overflow:hidden}'+sel+' .splide__list{display:flex;height:'+cfg.height+'}'+sel+' #'+sid+'{flex:0 0 100%;height:'+cfg.height+'}</style>';
    // Bricks slide selectors may only match after Splide adds its slide class.
@@ -145,12 +150,16 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
    if(cfg.autoplay===true||Object.values(cfg.breakpoints||{}).some(b=>b.autoplay===true))renderNotes.push('Autoplay delay requires opt-in runtime experiment; unchanged');
   }else renderNotes.push('Splide fallback skipped: nonuniform or unknown geometry');
  }
- const details={renderActions,renderNotes,candidate:c.src,kind:c.kind,variants,slider:sliderKind,existingPriority:$(c.el).attr('fetchpriority')||null,existingPreloads:matching.length};
+ if(experiment==='autoplay'&&sliderKind==='splide'){
+ const el=sliders[0],cfg=JSON.parse($(el).attr('data-splide'));
+ if(cfg.autoplay===true&&!Object.values(cfg.breakpoints||{}).some(b=>b.autoplay!==undefined)){cfg.autoplay='pause';if(replaceAttr(el,'data-splide',JSON.stringify(cfg)))renderActions.push('Pause autoplay for diagnostic experiment');}
+ }
+ const details={experiment,ranking:ranked.map(x=>({src:x.c.src,score:x.score})),renderActions,renderNotes,candidate:c.src,kind:c.kind,variants,slider:sliderKind,existingPriority:$(c.el).attr('fetchpriority')||null,existingPreloads:matching.length};
  if(mode==='audit')return {html,reason:'Audit candidate',...details};
  let link='<link rel="preload" as="image" fetchpriority="high" '+(c.ss?'imagesrcset="'+esc(c.ss)+'" imagesizes="'+esc(c.sizes)+'"':'href="'+esc(c.src)+'"')+'>';
  if(c.variants)link=variants.map(v=>'<link rel="preload" as="image" fetchpriority="high" href="'+esc(v.src)+'"'+(v.media?' media="'+esc(v.media)+'"':'')+'>').join('');
  const edits=[...renderEdits];if(!matching.length||fallback)edits.push([head,head,(matching.length?'':link)+fallback]);
- if(c.kind==='img'){
+ if(c.kind==='img'&&(!c.lazy||experiment!=='preload')){
   const loading=loc.attrs?.loading;
   if(loading&&$(c.el).attr('loading')==='lazy')edits.push([loading.startOffset,loading.endOffset,'loading="eager"']);
   const priority=loc.attrs?.fetchpriority;
