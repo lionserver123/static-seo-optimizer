@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {startCssAudit} from './critical-css-audit.mjs';
 import { chromium } from 'playwright';
 export async function probe(url,mode,screenshotDir){
  const browser=await chromium.launch({args:['--no-sandbox']});
@@ -7,7 +8,9 @@ export async function probe(url,mode,screenshotDir){
  const page=await browser.newPage({viewport:mode==='mobile'?{width:390,height:844}:{width:1350,height:940},isMobile:mode==='mobile',deviceScaleFactor:1});
  const throttled=process.env.LH_PROBE_THROTTLE!=='false';
  const settings=mode==='mobile'?{latency:150,downloadThroughput:200000,uploadThroughput:93750,cpu:4}:{latency:40,downloadThroughput:1250000,uploadThroughput:625000,cpu:1};
- if(throttled){const cdp=await page.context().newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:settings.latency,downloadThroughput:settings.downloadThroughput,uploadThroughput:settings.uploadThroughput});await cdp.send('Emulation.setCPUThrottlingRate',{rate:settings.cpu});}
+ const cdp=await page.context().newCDPSession(page);await cdp.send('Network.enable');
+ let audit,auditError;try{audit=await startCssAudit(cdp,page);}catch(e){auditError=String(e);}
+ if(throttled){await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:settings.latency,downloadThroughput:settings.downloadThroughput,uploadThroughput:settings.uploadThroughput});await cdp.send('Emulation.setCPUThrottlingRate',{rate:settings.cpu});}
  await page.addInitScript(()=>{
  const out=window.__seoProbe={shifts:[],samples:[],lcp:[],slideChanges:[],resources:[],longTasks:[],events:[],geometry:[],styleDiffs:[],backgrounds:[],observerErrors:[]};
  const name=n=>n?.id?'#'+n.id:n?.tagName||null;
@@ -32,12 +35,13 @@ export async function probe(url,mode,screenshotDir){
  out.samples.push({time:performance.now(),initialized:s.classList.contains('is-initialized'),height:r.height,slideHeight:b?.height,slide:name(a),visible,lazy:!!a?.closest('.bricks-lazy-hidden')});},100);setTimeout(()=>clearInterval(timer),45000);
  });
  const screenshots=[];let stop=false;let capture;
- if(screenshotDir){await fs.mkdir(screenshotDir,{recursive:true});capture=(async()=>{for(let i=0;i<18&&!stop;i++){await new Promise(r=>setTimeout(r,1500));if(stop)break;try{const time=await page.evaluate(()=>performance.now());const file='frame-'+String(i).padStart(2,'0')+'.jpg';await page.screenshot({path:path.join(screenshotDir,file),type:'jpeg',quality:65,timeout:3000});screenshots.push({time,file});}catch(e){screenshots.push({error:String(e)});}}})();}
- try{await page.goto(url,{waitUntil:'domcontentloaded',timeout:45000});await page.waitForTimeout(20000);}finally{stop=true;await capture;}
+ if(screenshotDir){await fs.mkdir(screenshotDir,{recursive:true});capture=(async()=>{for(let i=0;i<18&&!stop;i++){await new Promise(r=>setTimeout(r,1500));if(stop)break;try{const time=await page.evaluate(()=>performance.now());const file='frame-'+String(i).padStart(2,'0')+'.jpg';const {data}=await cdp.send('Page.captureScreenshot',{format:'jpeg',quality:65,fromSurface:true,captureBeyondViewport:false});await fs.writeFile(path.join(screenshotDir,file),Buffer.from(data,'base64'));screenshots.push({time,endTime:await page.evaluate(()=>performance.now()),file});}catch(e){screenshots.push({error:String(e)});}}})();}
+ try{await page.goto(url,{waitUntil:'domcontentloaded',timeout:45000});if(audit)try{await audit.snapshot('domcontentloaded');}catch(e){auditError=String(e);}await page.waitForTimeout(20000);}finally{stop=true;await capture;}
  const data=await page.evaluate(()=>({...window.__seoProbe,navigation:performance.getEntriesByType('navigation').map(e=>e.toJSON())}));
+ let criticalCss;try{if(audit){await audit.snapshot('settled');criticalCss=await audit.finish();}}catch(e){auditError=String(e);}
  const groups=new Map();for(const r of data.resources){if(!groups.has(r.name))groups.set(r.name,[]);groups.get(r.name).push({startTime:r.startTime,requestStart:r.requestStart,responseEnd:r.responseEnd,initiatorType:r.initiatorType,transferSize:r.transferSize});}
  const duplicates=[...groups].filter(([,v])=>v.length>1).map(([url,entries])=>({url,entries}));
  let cls=0,session=0,first=-Infinity,prev=-Infinity;for(const s of [...data.shifts].sort((a,b)=>a.time-b.time)){if(s.time-prev>=1000||s.time-first>=5000){session=0;first=s.time;}session+=s.value;prev=s.time;cls=Math.max(cls,session);}
- return {...data,duplicates,screenshots,cls,throttled,settings:throttled?settings:null};
+ return {...data,criticalCss,auditError,duplicates,screenshots,cls,throttled,settings:throttled?settings:null};
  }finally{await browser.close();}
 }
