@@ -103,7 +103,7 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
   for(const mode of [...new Set(modes)])for(const [pageIndex,page] of pages.entries()){
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
-  if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode)});}catch(e){probes.push({label,mode,page,error:String(e)});}}
+  if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode,path.join(out,'screenshots'))});}catch(e){probes.push({label,mode,page,error:String(e)});}}
   for(let i=1;i<=runs;i++){try{
    served.clear();
    const file=path.join(out,'run-'+i);
@@ -142,7 +142,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.6.5 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.6.6 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -159,6 +159,11 @@ lines.push('','### Render safety',...renderSafety.map(r=>'- '+r.mode+' / '+(r.pa
 const probeStatus=probeAvailability==='ready'?(probes.length===0?'no-samples':probes.every(p=>!p.error&&p.samples?.length)?'completed':'incomplete'):probeAvailability;
 lines.push('','### Render probe timeline');
 for(const p of probes){const samples=p.samples||[];lines.push('- '+JSON.stringify({label:p.label,mode:p.mode,error:p.error,throttled:p.throttled,settings:p.settings,firstInitialized:samples.find(s=>s.initialized)?.time,firstVisible:samples.find(s=>s.visible)?.time,firstNotLazy:samples.find(s=>!s.lazy)?.time,preInitHeight:samples.find(s=>!s.initialized)?.height,postInitHeight:samples.find(s=>s.initialized)?.height,lcp:p.lcp,slideChanges:p.slideChanges,shifts:p.shifts}));}
+const probeSafety=modes.map(mode=>{const b=probes.find(p=>p.mode===mode&&p.label==='before'),a=probes.find(p=>p.mode===mode&&p.label==='after');const complete=[b,a].every(p=>p&&!p.error&&p.samples?.length&&Number.isFinite(p.cls));return {mode,complete,before:b?.cls,after:a?.cls,pass:!!complete&&a.cls<=0.1&&a.cls-b.cls<=0.02};});
+lines.push('','### Probe CLS safety',...probeSafety.map(p=>JSON.stringify(p)));
+for(const p of probes){const urls=new Set((p.lcp||[]).map(e=>e.url).filter(Boolean));lines.push('- Dependency summary: '+JSON.stringify({label:p.label,mode:p.mode,events:p.events,cls:p.cls,resources:p.resources?.filter(r=>urls.has(r.name)),duplicates:p.duplicates?.filter(r=>urls.has(r.url)),longTasks:p.longTasks?.length,geometry:p.geometry?.length,styleDiffs:p.styleDiffs?.length,backgrounds:p.backgrounds?.filter(r=>r.image!=='none').slice(0,30),screenshots:p.screenshots,observerErrors:p.observerErrors}));}
+await fs.writeFile(path.join(report,'probe-safety.json'),JSON.stringify(probeSafety,null,2));
+if(process.env.LH_ENFORCE_CLS==='true'&&experiment.probeRequested&&probeSafety.some(p=>!p.pass)){console.error('Probe CLS safety gate failed');process.exitCode=1;}
 lines.push('','### Experiment identity',JSON.stringify(experiment),'- Render Probe: '+probeStatus);
 await fs.writeFile(path.join(report,'experiment.json'),JSON.stringify({...experiment,probeStatus},null,2));
 await fs.writeFile(path.join(report,'render-probe.json'),JSON.stringify(probes,null,2));
