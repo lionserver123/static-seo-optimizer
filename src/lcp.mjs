@@ -100,7 +100,7 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  }
  if(!candidates.length)return skip('No confident candidate');
  const ranked=candidates.map((c,i)=>({c,score:(c.el===slide?100:0)+($(c.el).attr('fetchpriority')==='high'?40:0)+(c.kind==='img'?Math.min(30,Math.log2(Number($(c.el).attr('width'))*Number($(c.el).attr('height'))||1)):0),order:i})).sort((a,b)=>b.score-a.score||a.order-b.order);
- if(ranked.length>1&&(experiment==='preload'||ranked[0].score-ranked[1].score<25))return {...skip('Ambiguous candidates'),ranking:ranked.map(x=>({src:x.c.src,score:x.score}))};
+ if(ranked.length>1&&(experiment!=='reveal'||ranked[0].score-ranked[1].score<25))return {...skip('Ambiguous candidates'),ranking:ranked.map(x=>({src:x.c.src,score:x.score}))};
  candidates.splice(0,candidates.length,ranked[0].c);
  const c=candidates[0];const head=$('head')[0]?.sourceCodeLocation?.endTag?.startOffset;
  const loc=c.el.sourceCodeLocation?.startTag;if(!Number.isInteger(head)||!loc)return skip('Missing source offsets');
@@ -114,14 +114,14 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  if(otherHigh.some(el=>!$(el).attr('data-src')&&section.find('img').toArray().includes(el)))return skip('Competing first-section priority');
  // Only alter the chosen element and its ancestor chain within the first section.
  const chain=[c.el,...$(c.el).parents().toArray()];
- if(experiment!=='preload')for(const el of chain){
+ if(experiment==='reveal')for(const el of chain){
   const n=$(el);
   if(n.hasClass('bricks-lazy-hidden')&&!n.is('[data-src],[data-srcset],[data-lazy-src]')&&!n.is('[hidden],[aria-hidden="true"]')){
    if(replaceAttr(el,'class',(n.attr('class')||'').split(/\s+/).filter(x=>x!=='bricks-lazy-hidden').join(' ')))renderActions.push('Reveal '+(n.attr('id')||el.name));
   }
   if(el===section[0])break;
  }
- if(c.lazy&&experiment!=='preload'){
+ if(c.lazy&&experiment==='reveal'){
   const n=$(c.el);
   if(!replaceAttr(c.el,'src',c.src))return skip('Missing lazy source offsets');
   for(const [from,to] of [['data-srcset','srcset'],['data-sizes','sizes']]){
@@ -133,33 +133,33 @@ export async function optimizeLcp(html,{root,rel,base,protectedPaths,uncertainIn
  }
  // Explicit fixed-height single-slide Splide only. CSS fallback stops at initialization.
  let fallback='';
- if(['first-paint','autoplay'].includes(experiment)&&sliderKind==='splide'&&slide===c.el){
+ if(experiment==='first-paint'&&sliderKind==='splide'&&slide===c.el){
   const slider=$(sliders[0]),id=slider.attr('id'),sid=$(slide).attr('id');
   const cfg=JSON.parse(slider.attr('data-splide'));
-  const heights=[cfg.height,...Object.values(cfg.breakpoints||{}).map(b=>b.height).filter(Boolean)];
-  if(/^brxe-[a-z0-9]+$/i.test(id||'')&&/^brxe-[a-z0-9]+$/i.test(sid||'')&&heights.every(h=>h===cfg.height)&&/^\d+px$/.test(cfg.height||'')&&Number.parseInt(cfg.height)>0&&Number.parseInt(cfg.height)<=1200&&cfg.direction!=='ttb'&&!cfg.autoHeight&&!Object.values(cfg.breakpoints||{}).some(b=>b.autoHeight)){
-   const sel='#'+id+':not(.is-initialized)';
-   fallback='<style data-seo-first-paint>'+sel+'{visibility:visible;min-height:'+cfg.height+'}'+sel+' .splide__track{overflow:hidden}'+sel+' .splide__list{display:flex;height:'+cfg.height+'}'+sel+' #'+sid+'{flex:0 0 100%;height:'+cfg.height+'}</style>';
-   // Bricks slide selectors may only match after Splide adds its slide class.
-   if(c.kind==='css-background'){
-    const safeCssUrl=v=>JSON.stringify(v.src).replaceAll('<','%3C');
-    const rules=variants.map(v=>{const rule=sel+' #'+sid+'{background-image:url('+safeCssUrl(v)+')}';return v.media?'@media '+v.media+'{'+rule+'}':rule;}).join('');
-    fallback=fallback.replace('</style>',rules+'</style>');
-   }
-   renderActions.push('Fixed-height Splide initial visibility');
-   if(cfg.autoplay===true||Object.values(cfg.breakpoints||{}).some(b=>b.autoplay===true))renderNotes.push('Autoplay delay requires opt-in runtime experiment; unchanged');
-  }else renderNotes.push('Splide fallback skipped: nonuniform or unknown geometry');
+  const bp=Object.entries(cfg.breakpoints||{}),direction=cfg.mediaQuery||'max';
+  const validHeight=h=>typeof h==='string'&&/^\d+px$/.test(h)&&parseInt(h)>0&&parseInt(h)<=1200;
+  const valid=validHeight(cfg.height)&&['min','max'].includes(direction)&&cfg.direction!=='ttb'&&!cfg.heightRatio&&!cfg.fixedHeight&&bp.every(([k,b])=>/^\d+$/.test(k)&&(!('height'in b)||validHeight(b.height))&&!b.heightRatio&&!b.fixedHeight&&b.direction!=='ttb'&&!b.destroy);
+  if(/^brxe-[a-z0-9]+$/i.test(id||'')&&/^brxe-[a-z0-9]+$/i.test(sid||'')&&valid){
+   const sel='#'+id+':not(.is-initialized)',heightRules=h=>sel+'{height:'+h+';min-height:'+h+';visibility:visible}'+sel+' .splide__track{height:'+h+';overflow:hidden}'+sel+' .splide__list{display:flex;height:'+h+'}'+sel+' #'+sid+'{flex:0 0 100%;height:'+h+';visibility:visible}';
+   let rules=heightRules(cfg.height);
+   for(const [k,b] of bp.sort((a,b)=>direction==='max'?Number(b[0])-Number(a[0]):Number(a[0])-Number(b[0])))if(b.height)rules+='@media ('+direction+'-width:'+k+'px){'+heightRules(b.height)+'}';
+   if(c.kind==='css-background')rules+=variants.map(v=>{const rule=sel+' #'+sid+'{background-image:url('+JSON.stringify(v.src).replaceAll('<','%3C')+');background-size:cover;background-position:center}';return v.media?'@media '+v.media+'{'+rule+'}':rule;}).join('');
+   fallback='<style data-seo-first-paint>'+rules+'</style>';
+   renderActions.push('Responsive Splide first paint');
+   renderNotes.push('Experimental explicit height reservation; autoHeight remains unchanged; verify CLS and visual geometry');
+  }else renderNotes.push('Splide fallback skipped: unsupported geometry');
+
  }
  if(experiment==='autoplay'&&sliderKind==='splide'){
  const el=sliders[0],cfg=JSON.parse($(el).attr('data-splide'));
- if(cfg.autoplay===true&&!Object.values(cfg.breakpoints||{}).some(b=>b.autoplay!==undefined)){cfg.autoplay='pause';if(replaceAttr(el,'data-splide',JSON.stringify(cfg)))renderActions.push('Pause autoplay for diagnostic experiment');}
+ if(cfg.autoplay===true||cfg.autoplay==='pause'||Object.values(cfg.breakpoints||{}).some(b=>b.autoplay===true||b.autoplay==='pause')){cfg.autoplay=false;for(const b of Object.values(cfg.breakpoints||{}))if('autoplay' in b)b.autoplay=false;if(replaceAttr(el,'data-splide',JSON.stringify(cfg)))renderActions.push('Disable autoplay including breakpoint overrides');}
  }
  const details={experiment,ranking:ranked.map(x=>({src:x.c.src,score:x.score})),renderActions,renderNotes,candidate:c.src,kind:c.kind,variants,slider:sliderKind,existingPriority:$(c.el).attr('fetchpriority')||null,existingPreloads:matching.length};
  if(mode==='audit')return {html,reason:'Audit candidate',...details};
  let link='<link rel="preload" as="image" fetchpriority="high" '+(c.ss?'imagesrcset="'+esc(c.ss)+'" imagesizes="'+esc(c.sizes)+'"':'href="'+esc(c.src)+'"')+'>';
  if(c.variants)link=variants.map(v=>'<link rel="preload" as="image" fetchpriority="high" href="'+esc(v.src)+'"'+(v.media?' media="'+esc(v.media)+'"':'')+'>').join('');
  const edits=[...renderEdits];if(!matching.length||fallback)edits.push([head,head,(matching.length?'':link)+fallback]);
- if(c.kind==='img'&&(!c.lazy||experiment!=='preload')){
+ if(c.kind==='img'&&(!c.lazy||experiment==='reveal')){
   const loading=loc.attrs?.loading;
   if(loading&&$(c.el).attr('loading')==='lazy')edits.push([loading.startOffset,loading.endOffset,'loading="eager"']);
   const priority=loc.attrs?.fetchpriority;
