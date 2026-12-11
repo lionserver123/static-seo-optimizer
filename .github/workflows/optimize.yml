@@ -26,6 +26,9 @@ on:
       check-links:
         type: boolean
         default: true
+      test-profile:
+        type: string
+        default: custom
       lighthouse-check:
         type: boolean
         default: true
@@ -58,9 +61,6 @@ jobs:
       - name: Block experimental deployment
         if: inputs.deploy-pages && inputs.render-experiment != 'preload'
         run: exit 1
-      - name: Require Lighthouse for Safe deployment
-        if: inputs.deploy-pages && inputs.lcp-mode == 'safe' && !inputs.lighthouse-check
-        run: exit 1
       - uses: actions/checkout@v4
         with:
           path: website
@@ -74,19 +74,57 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Resolve testing profile
+        id: profile
+        env:
+          PROFILE: ${{ inputs.test-profile }}
+          CHECK: ${{ inputs.lighthouse-check }}
+          RUNS: ${{ inputs.lighthouse-runs }}
+          PAGES: ${{ inputs.lighthouse-pages }}
+          MODES: ${{ inputs.lighthouse-modes }}
+          PROBE: ${{ inputs.render-probe }}
+          DEPLOY: ${{ inputs.deploy-pages }}
+          LCP_MODE: ${{ inputs.lcp-mode }}
+        run: |
+          case "$PROFILE" in
+            fast) CHECK=false; PROBE=false; RUNS=0; PAGES=homepage; MODES=mobile ;;
+            quick) CHECK=true; RUNS=1; PAGES=homepage; MODES=mobile ;;
+            standard) CHECK=true; RUNS=3; PAGES=homepage; MODES=mobile,desktop ;;
+            full) CHECK=true; RUNS=3; PAGES=auto; MODES=mobile,desktop ;;
+            custom) ;;
+            *) echo "Invalid test profile"; exit 1 ;;
+          esac
+          if [ "$DEPLOY" = true ] && [ "$LCP_MODE" = safe ]; then
+            if [ "$CHECK" != true ]; then echo "Safe deployment requires Lighthouse"; exit 1; fi
+            if [ "$PROFILE" != full ] && [ "$PROFILE" != custom ]; then echo "Safe deployment requires Full profile"; exit 1; fi
+            if [ "$PROFILE" = custom ] && { [ "$RUNS" -lt 3 ] || [ "$PAGES" != auto ] || [ "$MODES" != mobile,desktop ]; }; then echo "Safe custom deployment requires full coverage"; exit 1; fi
+          fi
+          if [ "$CHECK" != true ]; then PROBE=false; fi
+          printf 'profile=%s\ncheck=%s\nruns=%s\npages=%s\nmodes=%s\nprobe=%s\n' "$PROFILE" "$CHECK" "$RUNS" "$PAGES" "$MODES" "$PROBE" >> "$GITHUB_OUTPUT"
       - name: Record experiment configuration
         env:
           EXPERIMENT: ${{ inputs.render-experiment }}
           LCP_MODE: ${{ inputs.lcp-mode }}
           IMAGE_MODE: ${{ inputs.image-mode }}
-          PROBE_REQUESTED: ${{ inputs.render-probe }}
+          PROBE_REQUESTED: ${{ steps.profile.outputs.probe }}
+          TEST_PROFILE: ${{ steps.profile.outputs.profile }}
+          TEST_RUNS: ${{ steps.profile.outputs.runs }}
+          TEST_PAGES: ${{ steps.profile.outputs.pages }}
+          TEST_MODES: ${{ steps.profile.outputs.modes }}
+          TEST_CHECK: ${{ steps.profile.outputs.check }}
           DEPLOY: ${{ inputs.deploy-pages }}
         run: |
           case "$EXPERIMENT" in preload|reveal|first-paint|autoplay) ;; *) exit 1 ;; esac
-          node -e 'const fs=require("fs"); const e=process.env; fs.writeFileSync("experiment.json",JSON.stringify({experiment:e.EXPERIMENT,lcpMode:e.LCP_MODE,imageMode:e.IMAGE_MODE,probeRequested:e.PROBE_REQUESTED==="true",deploy:e.DEPLOY==="true",siteCommit:e.GITHUB_SHA,optimizerCommit:require("child_process").execFileSync("git",["-C","optimizer","rev-parse","HEAD"],{encoding:"utf8"}).trim(),runId:e.GITHUB_RUN_ID,runAttempt:e.GITHUB_RUN_ATTEMPT},null,2))'
+          node -e 'const fs=require("fs"); const e=process.env; fs.writeFileSync("experiment.json",JSON.stringify({experiment:e.EXPERIMENT,testProfile:e.TEST_PROFILE,lighthouseEnabled:e.TEST_CHECK==="true",lighthouseRuns:Number(e.TEST_RUNS),lighthousePages:e.TEST_PAGES,lighthouseModes:e.TEST_MODES,lcpMode:e.LCP_MODE,imageMode:e.IMAGE_MODE,probeRequested:e.PROBE_REQUESTED==="true",deploy:e.DEPLOY==="true",siteCommit:e.GITHUB_SHA,optimizerCommit:require("child_process").execFileSync("git",["-C","optimizer","rev-parse","HEAD"],{encoding:"utf8"}).trim(),runId:e.GITHUB_RUN_ID,runAttempt:e.GITHUB_RUN_ATTEMPT},null,2))'
           echo "### Experiment configuration" >> "$GITHUB_STEP_SUMMARY"
           cat experiment.json >> "$GITHUB_STEP_SUMMARY"
           cat experiment.json
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('optimizer/package.json', 'optimizer/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-node22-
       - run: npm install --ignore-scripts
         working-directory: optimizer
       - run: node optimizer/src/index.mjs website dist "$SITE_URL"
@@ -109,19 +147,26 @@ jobs:
             seo-audit.json
             lcp-report.json
             experiment.json
+      - name: Cache Playwright browser
+        if: steps.profile.outputs.probe == 'true'
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu24-${{ runner.arch }}-${{ hashFiles('optimizer/package.json', 'optimizer/package-lock.json') }}
       - name: Install probe browser
         id: probe_install
         continue-on-error: true
         timeout-minutes: 10
-        if: inputs.render-probe && inputs.lighthouse-check
+        if: steps.profile.outputs.probe == 'true'
         working-directory: optimizer
         run: |
           npx playwright install --with-deps chromium
           node --input-type=module -e 'import {chromium} from "playwright"; const b=await chromium.launch({args:["--no-sandbox"]}); await b.close();'
       - name: Record probe availability
-        if: inputs.lighthouse-check
+        if: steps.profile.outputs.check == 'true'
         env:
-          REQUESTED: ${{ inputs.render-probe }}
+          REQUESTED: ${{ steps.profile.outputs.probe }}
           OUTCOME: ${{ steps.probe_install.outcome }}
         run: |
           status=not-requested
@@ -132,19 +177,19 @@ jobs:
           echo "Probe availability: $status" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "LH_PROBE_STATUS=$status" >> "$GITHUB_ENV"
       - name: Lighthouse before and after
-        if: inputs.lighthouse-check
+        if: steps.profile.outputs.check == 'true'
         continue-on-error: ${{ !(inputs.deploy-pages && inputs.lcp-mode == 'safe') }}
         timeout-minutes: 90
         run: node optimizer/src/lighthouse.mjs
         env:
           SITE_URL: ${{ inputs.site-url }}
           LH_ENFORCE_CLS: ${{ inputs.deploy-pages && inputs.lcp-mode == 'safe' }}
-          LH_RENDER_PROBE: ${{ inputs.render-probe && steps.probe_install.outcome == 'success' }}
-          LH_RUNS: ${{ inputs.lighthouse-runs }}
-          LH_PAGES: ${{ inputs.lighthouse-pages }}
-          LH_MODES: ${{ inputs.lighthouse-modes }}
+          LH_RENDER_PROBE: ${{ steps.profile.outputs.probe == 'true' && steps.probe_install.outcome == 'success' }}
+          LH_RUNS: ${{ steps.profile.outputs.runs }}
+          LH_PAGES: ${{ steps.profile.outputs.pages }}
+          LH_MODES: ${{ steps.profile.outputs.modes }}
       - uses: actions/upload-artifact@v4
-        if: always() && inputs.lighthouse-check
+        if: always() && steps.profile.outputs.check == 'true'
         with:
           name: lighthouse-report
           path: lighthouse-report
