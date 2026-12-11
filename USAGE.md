@@ -53,3 +53,6 @@ render-experiment: preload (default), reveal, first-paint, autoplay. Cumulative 
 
 ## V1.6.3.1 compatibility hotfix (npm version 1.6.4)
 Pin Ubuntu 24.04; optional Chromium installation and launch smoke test may fail without stopping Lighthouse. Probe availability and final status are reported separately. experiment.json records source and optimizer commits, run ID, modes and requested probe. Compare identical commits and settings across experiments. No change to deployment gates.
+
+## V1.6.4 testing profiles
+Fast skips Lighthouse and probe; Quick tests homepage mobile once per version; Standard tests homepage mobile and desktop three times per version; Full auto-selects up to three pages and tests both devices three times per version. Probe is optional except Fast where disabled. Custom preserves legacy inputs. Safe deployment requires Full or equivalent custom coverage, and existing CLS and isolation gates. npm download and Playwright browser caches are repository scoped; browser dependencies and launch checks still run. Compare experiments with identical profiles and commits.
