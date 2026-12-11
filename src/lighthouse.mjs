@@ -142,7 +142,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.6.6 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.7.0 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -162,6 +162,10 @@ for(const p of probes){const samples=p.samples||[];lines.push('- '+JSON.stringif
 const probeSafety=modes.map(mode=>{const b=probes.find(p=>p.mode===mode&&p.label==='before'),a=probes.find(p=>p.mode===mode&&p.label==='after');const complete=[b,a].every(p=>p&&!p.error&&p.samples?.length&&Number.isFinite(p.cls));return {mode,complete,before:b?.cls,after:a?.cls,pass:!!complete&&a.cls<=0.1&&a.cls-b.cls<=0.02};});
 lines.push('','### Probe CLS safety',...probeSafety.map(p=>JSON.stringify(p)));
 for(const p of probes){const urls=new Set((p.lcp||[]).map(e=>e.url).filter(Boolean));lines.push('- Dependency summary: '+JSON.stringify({label:p.label,mode:p.mode,events:p.events,cls:p.cls,resources:p.resources?.filter(r=>urls.has(r.name)),duplicates:p.duplicates?.filter(r=>urls.has(r.url)),longTasks:p.longTasks?.length,geometry:p.geometry?.length,styleDiffs:p.styleDiffs?.length,backgrounds:p.backgrounds?.filter(r=>r.image!=='none').slice(0,30),screenshots:p.screenshots,observerErrors:p.observerErrors}));}
+const cssAudits=probes.map(p=>({label:p.label,mode:p.mode,error:p.auditError||p.error,audit:p.criticalCss}));
+await fs.writeFile(path.join(report,'critical-css-audit.json'),JSON.stringify(cssAudits,null,2));
+lines.push('','### Critical CSS audit');
+for(const p of cssAudits)lines.push(JSON.stringify({label:p.label,mode:p.mode,error:p.error,stylesheets:p.audit?.stylesheets.map(s=>({url:s.url,characters:s.characters,usedCharacters:s.usedCharacters})),snapshots:p.audit?.snapshots.map(s=>({label:s.label,time:s.time,totalVisible:s.totalVisible,matched:s.matched.length})),fonts:p.audit?.dependencies.fonts,errors:p.audit?.errors}));
 await fs.writeFile(path.join(report,'probe-safety.json'),JSON.stringify(probeSafety,null,2));
 if(process.env.LH_ENFORCE_CLS==='true'&&experiment.probeRequested&&probeSafety.some(p=>!p.pass)){console.error('Probe CLS safety gate failed');process.exitCode=1;}
 lines.push('','### Experiment identity',JSON.stringify(experiment),'- Render Probe: '+probeStatus);
