@@ -142,7 +142,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.6.4 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.6.5 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -157,6 +157,8 @@ for(const mode of [...new Set(modes)])for(const page of pages){
 lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
 lines.push('','### Render safety',...renderSafety.map(r=>'- '+r.mode+' / '+(r.page||'homepage')+': '+JSON.stringify(r)));
 const probeStatus=probeAvailability==='ready'?(probes.length===0?'no-samples':probes.every(p=>!p.error&&p.samples?.length)?'completed':'incomplete'):probeAvailability;
+lines.push('','### Render probe timeline');
+for(const p of probes){const samples=p.samples||[];lines.push('- '+JSON.stringify({label:p.label,mode:p.mode,error:p.error,throttled:p.throttled,settings:p.settings,firstInitialized:samples.find(s=>s.initialized)?.time,firstVisible:samples.find(s=>s.visible)?.time,firstNotLazy:samples.find(s=>!s.lazy)?.time,preInitHeight:samples.find(s=>!s.initialized)?.height,postInitHeight:samples.find(s=>s.initialized)?.height,lcp:p.lcp,slideChanges:p.slideChanges,shifts:p.shifts}));}
 lines.push('','### Experiment identity',JSON.stringify(experiment),'- Render Probe: '+probeStatus);
 await fs.writeFile(path.join(report,'experiment.json'),JSON.stringify({...experiment,probeStatus},null,2));
 await fs.writeFile(path.join(report,'render-probe.json'),JSON.stringify(probes,null,2));
