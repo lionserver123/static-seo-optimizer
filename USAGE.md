@@ -50,3 +50,6 @@ Safe mode restores validated Bricks SVG-placeholder data-src/data-srcset/data-si
 
 ## V1.6.3
 render-experiment: preload (default), reveal, first-paint, autoplay. Cumulative experimental variants; non-preload deployment blocked. First-paint excludes autoHeight and responsive autoHeight. Autoplay experiment sets Splide autoplay to pause, not timed resume. Optional render-probe uses separate Playwright homepage sessions, samples visibility and geometry for 15 seconds, records layout shift sources and LCP entries. Probe is not Lighthouse throttling or isolation verified. Candidate scoring is experimental; preload retains ambiguity skip. Compare separate runs with identical source and settings. Full Lighthouse remains unchanged.
+
+## V1.6.3.1 compatibility hotfix (npm version 1.6.4)
+Pin Ubuntu 24.04; optional Chromium installation and launch smoke test may fail without stopping Lighthouse. Probe availability and final status are reported separately. experiment.json records source and optimizer commits, run ID, modes and requested probe. Compare identical commits and settings across experiments. No change to deployment gates.
