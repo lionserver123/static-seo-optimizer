@@ -53,7 +53,7 @@ permissions:
   id-token: write
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Block experimental deployment
         if: inputs.deploy-pages && inputs.render-experiment != 'preload'
@@ -74,6 +74,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Record experiment configuration
+        env:
+          EXPERIMENT: ${{ inputs.render-experiment }}
+          LCP_MODE: ${{ inputs.lcp-mode }}
+          IMAGE_MODE: ${{ inputs.image-mode }}
+          PROBE_REQUESTED: ${{ inputs.render-probe }}
+          DEPLOY: ${{ inputs.deploy-pages }}
+        run: |
+          case "$EXPERIMENT" in preload|reveal|first-paint|autoplay) ;; *) exit 1 ;; esac
+          node -e 'const fs=require("fs"); const e=process.env; fs.writeFileSync("experiment.json",JSON.stringify({experiment:e.EXPERIMENT,lcpMode:e.LCP_MODE,imageMode:e.IMAGE_MODE,probeRequested:e.PROBE_REQUESTED==="true",deploy:e.DEPLOY==="true",siteCommit:e.GITHUB_SHA,optimizerCommit:require("child_process").execFileSync("git",["-C","optimizer","rev-parse","HEAD"],{encoding:"utf8"}).trim(),runId:e.GITHUB_RUN_ID,runAttempt:e.GITHUB_RUN_ATTEMPT},null,2))'
+          echo "### Experiment configuration" >> "$GITHUB_STEP_SUMMARY"
+          cat experiment.json >> "$GITHUB_STEP_SUMMARY"
+          cat experiment.json
       - run: npm install --ignore-scripts
         working-directory: optimizer
       - run: node optimizer/src/index.mjs website dist "$SITE_URL"
@@ -95,10 +108,29 @@ jobs:
           path: |
             seo-audit.json
             lcp-report.json
+            experiment.json
       - name: Install probe browser
+        id: probe_install
+        continue-on-error: true
+        timeout-minutes: 10
         if: inputs.render-probe && inputs.lighthouse-check
         working-directory: optimizer
-        run: npx playwright install --with-deps chromium
+        run: |
+          npx playwright install --with-deps chromium
+          node --input-type=module -e 'import {chromium} from "playwright"; const b=await chromium.launch({args:["--no-sandbox"]}); await b.close();'
+      - name: Record probe availability
+        if: inputs.lighthouse-check
+        env:
+          REQUESTED: ${{ inputs.render-probe }}
+          OUTCOME: ${{ steps.probe_install.outcome }}
+        run: |
+          status=not-requested
+          if [ "$REQUESTED" = true ]; then
+            status=install-failed
+            if [ "$OUTCOME" = success ]; then status=ready; fi
+          fi
+          echo "Probe availability: $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "LH_PROBE_STATUS=$status" >> "$GITHUB_ENV"
       - name: Lighthouse before and after
         if: inputs.lighthouse-check
         continue-on-error: ${{ !(inputs.deploy-pages && inputs.lcp-mode == 'safe') }}
@@ -107,7 +139,7 @@ jobs:
         env:
           SITE_URL: ${{ inputs.site-url }}
           LH_ENFORCE_CLS: ${{ inputs.deploy-pages && inputs.lcp-mode == 'safe' }}
-          LH_RENDER_PROBE: ${{ inputs.render-probe }}
+          LH_RENDER_PROBE: ${{ inputs.render-probe && steps.probe_install.outcome == 'success' }}
           LH_RUNS: ${{ inputs.lighthouse-runs }}
           LH_PAGES: ${{ inputs.lighthouse-pages }}
           LH_MODES: ${{ inputs.lighthouse-modes }}
@@ -125,7 +157,7 @@ jobs:
   deploy:
     if: inputs.deploy-pages
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
