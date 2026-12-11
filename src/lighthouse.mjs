@@ -48,6 +48,7 @@ function verifySources(lhr,served){
 const modes=(process.env.LH_MODES||'mobile,desktop').split(',').map(s=>s.trim());
 if(modes.some(m=>!['mobile','desktop'].includes(m)))throw Error('Invalid lighthouse modes');
 const pages=(process.env.LH_PAGES||'auto').split(',').map(s=>s.trim());
+if(pages.length===1&&pages[0]==='homepage')pages[0]='';
 if(pages.length===1&&pages[0]==='auto'){
  pages[0]='';
  const files=[];
@@ -141,7 +142,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.6.3.1 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.6.4 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
