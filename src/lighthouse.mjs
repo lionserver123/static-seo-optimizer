@@ -12,6 +12,8 @@ const mime={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/jav
 const runs=Number(process.env.LH_RUNS||3);
 if(!Number.isInteger(runs)||runs<1||runs>5)throw Error('lighthouse-runs must be 1–5');
 const probes=[];
+const experiment=JSON.parse(await fs.readFile('experiment.json','utf8').catch(()=> '{}'));
+const probeAvailability=process.env.LH_PROBE_STATUS||'unknown';
 const rows=[], diagnostics=[], failures=[], isolation=[], rawRows=[];
 const localOrigin='http://127.0.0.1:4173';
 const ownPrefix=base.origin+prefix;
@@ -139,7 +141,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.6.3 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.6.3.1 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -153,11 +155,14 @@ for(const mode of [...new Set(modes)])for(const page of pages){
 }
 lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
 lines.push('','### Render safety',...renderSafety.map(r=>'- '+r.mode+' / '+(r.page||'homepage')+': '+JSON.stringify(r)));
+const probeStatus=probeAvailability==='ready'?(probes.length===0?'no-samples':probes.every(p=>!p.error&&p.samples?.length)?'completed':'incomplete'):probeAvailability;
+lines.push('','### Experiment identity',JSON.stringify(experiment),'- Render Probe: '+probeStatus);
+await fs.writeFile(path.join(report,'experiment.json'),JSON.stringify({...experiment,probeStatus},null,2));
 await fs.writeFile(path.join(report,'render-probe.json'),JSON.stringify(probes,null,2));
 await fs.writeFile(path.join(report,'render-safety.json'),JSON.stringify(renderSafety,null,2));
 if(process.env.LH_ENFORCE_CLS==='true'&&renderSafety.some(r=>!r.pass)){console.error('CLS safety gate failed');process.exitCode=1;}
 await fs.writeFile(path.join(report,'resource-isolation.json'),JSON.stringify(isolation,null,2));
-await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({rows,rawRows,failures,pages,modes},null,2));
+await fs.writeFile(path.join(report,'summary.json'),JSON.stringify({experiment,probeStatus,rows,rawRows,failures,pages,modes},null,2));
 await fs.writeFile(path.join(report,'diagnostics.json'),JSON.stringify(diagnostics,null,2));
 await fs.writeFile(path.join(report,'summary.md'),lines.join('\n'));
 if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,lines.join('\n').slice(0,150000)+'\n');
