@@ -72,7 +72,7 @@ function diagnose(lhr){
 }
 const inlineEnabled=experiment.deploy===false&&experiment.experiment==='preload'&&process.env.LH_RENDER_PROBE==='true'&&modes.includes('mobile')&&modes.includes('desktop')&&pages.includes('');
 const distBefore=inlineEnabled?await distHash():null;
-const inlineReport={schemaVersion:2,deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
+const inlineReport={schemaVersion:3,repeatability:[],deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
 const captures=new Map();let prepared;
 for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnabled?[['inline',null]]:[])]){
  if(label==='inline'){try{prepared=await prepareInline(await exportCandidates(probes,report,base,rewriteText),report,base,rewriteText);const {root,...meta}=prepared;inlineReport.preparation=meta;}catch(e){inlineReport.errors.push(String(e));break;}}
@@ -112,7 +112,7 @@ for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnable
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
   if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode,path.join(out,'screenshots'))});}catch(e){probes.push({label,mode,page,error:String(e)});}}
-  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);if(label==='after')captures.set(mode,capture);else inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
+  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);if(label==='after'){captures.set(mode,capture);const repeat=await captureInline(url,mode,report,'after-repeat');inlineReport.repeatability.push({mode,...await compareInline(capture,repeat)});}else inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
   for(let i=1;i<=runs;i++){try{
    served.clear();
    const file=path.join(out,'run-'+i);
@@ -154,9 +154,9 @@ for(const mode of [...new Set(modes)])for(const page of pages){
 for(const mode of [...new Set(modes)]){if(!inlineEnabled)break;const a=rows.filter(r=>r.label==='after'&&r.mode===mode&&r.page===''),b=rows.filter(r=>r.label==='inline'&&r.mode===mode&&r.page==='');const pa=probes.find(p=>p.label==='after'&&p.mode===mode),pb=probes.find(p=>p.label==='inline'&&p.mode===mode);const cls=[a,b].map(g=>median(g.map(r=>r['cumulative-layout-shift'])));const complete=a.length===runs&&b.length===runs&&cls.every(Number.isFinite);const probePass=[pa,pb].every(p=>p&&!p.error&&p.samples?.length&&Number.isFinite(p.cls))&&pb.cls<=0.1&&pb.cls-pa.cls<=0.02; (inlineReport.safety??=[]).push({mode,complete,cls,probePass,probeCls:[pa?.cls,pb?.cls],pass:complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02&&probePass,metrics:Object.fromEntries(keys.map(k=>[k,[a,b].map(g=>median(g.map(r=>r[k])))]))});}
 inlineReport.distIntegrity={before:distBefore,after:inlineEnabled?await distHash():null};
 inlineReport.distIntegrity.pass=inlineEnabled&&inlineReport.distIntegrity.before===inlineReport.distIntegrity.after;
-inlineReport.pass=inlineReport.distIntegrity.pass&&inlineEnabled&&!inlineReport.errors.length&&inlineReport.comparisons.length===2&&inlineReport.comparisons.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
+inlineReport.pass=inlineReport.repeatability.length===2&&inlineReport.repeatability.every(x=>x.pass)&&isolation.filter(r=>r.label==='inline'&&r.valid).length===runs*modes.length&&inlineReport.distIntegrity.pass&&inlineEnabled&&!inlineReport.errors.length&&inlineReport.comparisons.length===2&&inlineReport.comparisons.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
 await fs.writeFile(path.join(report,'inline-safety.json'),JSON.stringify(inlineReport,null,2));
-const lines=['## Lighthouse V1.7.2.1 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.7.2.2 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -184,7 +184,7 @@ for(const p of cssAudits)lines.push(JSON.stringify({label:p.label,mode:p.mode,er
 await fs.writeFile(path.join(report,'probe-safety.json'),JSON.stringify(probeSafety,null,2));
 if(process.env.LH_ENFORCE_CLS==='true'&&experiment.probeRequested&&probeSafety.some(p=>!p.pass)){console.error('Probe CLS safety gate failed');process.exitCode=1;}
 lines.push('','### Inline isolation',JSON.stringify({verified:isolation.filter(r=>r.label==='inline'&&r.valid).length,total:isolation.filter(r=>r.label==='inline').length}));
-lines.push('','### Inline safety',JSON.stringify({...inlineReport,comparisons:inlineReport.comparisons.map(({baselineResources,variantResources,...x})=>x)}));
+lines.push('','### Inline safety',JSON.stringify({...inlineReport,repeatability:inlineReport.repeatability.map(({baselineResources,variantResources,...x})=>x),comparisons:inlineReport.comparisons.map(({baselineResources,variantResources,...x})=>x)}));
 lines.push('','### Experiment identity',JSON.stringify(experiment),'- Render Probe: '+probeStatus);
 await fs.writeFile(path.join(report,'experiment.json'),JSON.stringify({...experiment,probeStatus},null,2));
 await fs.writeFile(path.join(report,'render-probe.json'),JSON.stringify(probes,null,2));
