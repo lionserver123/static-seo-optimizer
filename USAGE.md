@@ -86,3 +86,6 @@ Standard non-deploy preload/probe runs only. Three inline candidates remain requ
 
 ### V1.7.3.1 Critical Path Optimization
 Standard A uses Brands defer-only (no inline CSS), retains candidate eligibility and 16 KiB budget, 18 Lighthouse runs, A/A and CLS checks. Additional visual-only 5000 ms request delay and JavaScript-disabled fallback checks do not add Lighthouse runs. Schema 5 reports local CSP headers, CSS/JS response-end ranking (not causal attribution), sampled slider initialization and benefit gate (at least 5% FCP or LCP improvement, neither regresses more than 2%, both devices). Capture window extended to 700 ms; frame tolerance unchanged. No deployment; production CSP and causal JS tracing remain unverified.
+
+## V1.7.4 Font Optimization Audit
+Read-only inventory of dist CSS/font files, settled viewport computed font families and pseudo-elements, accessible CSSOM faces, font resource timing, font events/layout shifts, script attributes and resource timing. Reports font-optimization.json and javascript-critical-path.json. No font changes or new defer targets. Existing Standard non-deploy 18-run Brands experiment retained. Computed family is not glyph attribution; preload candidates are intentionally ineligible pending evidence; shift correlation is not causation. External CSSOM may be inaccessible.
