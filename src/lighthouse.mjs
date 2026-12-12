@@ -1,3 +1,4 @@
+import {prepareInline,captureInline,compareInline} from './critical-css-inline.mjs';
 import {exportCandidates} from './critical-css-extract.mjs';
 import {probe} from './render-probe.mjs';
 import http from 'node:http';
@@ -69,8 +70,12 @@ function diagnose(lhr){
  for(const r of requests){try{const host=new URL(r.url).host;const d=domains[host]??={requests:0,transferBytes:0};d.requests++;d.transferBytes+=r.transferSize||0;}catch{}}
  return {audits,missingAudits:auditIds.filter(id=>!audits[id]),domains};
 }
-for(const [label,dir] of [['before','website'],['after','dist']]){
- const root=path.resolve(dir);
+const inlineEnabled=experiment.deploy===false&&experiment.experiment==='preload'&&process.env.LH_RENDER_PROBE==='true'&&modes.includes('mobile')&&modes.includes('desktop')&&pages.includes('');
+const inlineReport={deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
+const captures=new Map();let prepared;
+for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnabled?[['inline',null]]:[])]){
+ if(label==='inline'){try{prepared=await prepareInline(await exportCandidates(probes,report,base,rewriteText),report,base,rewriteText);const {root,...meta}=prepared;inlineReport.preparation=meta;}catch(e){inlineReport.errors.push(String(e));break;}}
+ const root=path.resolve(label==='inline'?prepared.root:dir);
  const served=new Map();
  const server=http.createServer(async(req,res)=>{
   try{
@@ -102,9 +107,11 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(4173,'127.0.0.1',resolve)});
  try{
   for(const mode of [...new Set(modes)])for(const [pageIndex,page] of pages.entries()){
+  if(label==='inline'&&page!=='')continue;
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
   if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode,path.join(out,'screenshots'))});}catch(e){probes.push({label,mode,page,error:String(e)});}}
+  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);if(label==='after')captures.set(mode,capture);else inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
   for(let i=1;i<=runs;i++){try{
    served.clear();
    const file=path.join(out,'run-'+i);
@@ -126,7 +133,7 @@ for(const [label,dir] of [['before','website'],['after','dist']]){
    rows.push(row);
   }catch(e){failures.push({label,mode,page,run:i,error:String(e)});console.warn('Lighthouse run failed',label,mode,page,i,String(e));}}
   }
- }finally{await new Promise(resolve=>server.close(resolve));}
+ }finally{await new Promise(resolve=>server.close(resolve));if(label==='inline')await fs.rm(prepared.root,{recursive:true,force:true});}
 }
 const median=a=>{const b=a.filter(Number.isFinite).sort((x,y)=>x-y);return b.length?(b[Math.floor((b.length-1)/2)]+b[Math.floor(b.length/2)])/2:null};
 const keys=['performance','seo','accessibility','best-practices','largest-contentful-paint','first-contentful-paint','cumulative-layout-shift','total-blocking-time','speed-index'];
@@ -143,7 +150,10 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.7.1.1 — isolated render diagnostics',''];
+for(const mode of [...new Set(modes)]){if(!inlineEnabled)break;const a=rows.filter(r=>r.label==='after'&&r.mode===mode&&r.page===''),b=rows.filter(r=>r.label==='inline'&&r.mode===mode&&r.page==='');const pa=probes.find(p=>p.label==='after'&&p.mode===mode),pb=probes.find(p=>p.label==='inline'&&p.mode===mode);const cls=[a,b].map(g=>median(g.map(r=>r['cumulative-layout-shift'])));const complete=a.length===runs&&b.length===runs&&cls.every(Number.isFinite);const probePass=[pa,pb].every(p=>p&&!p.error&&p.samples?.length&&Number.isFinite(p.cls))&&pb.cls<=0.1&&pb.cls-pa.cls<=0.02; (inlineReport.safety??=[]).push({mode,complete,cls,probePass,probeCls:[pa?.cls,pb?.cls],pass:complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02&&probePass,metrics:Object.fromEntries(keys.map(k=>[k,[a,b].map(g=>median(g.map(r=>r[k])))]))});}
+inlineReport.pass=inlineEnabled&&!inlineReport.errors.length&&inlineReport.comparisons.length===2&&inlineReport.comparisons.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
+await fs.writeFile(path.join(report,'inline-safety.json'),JSON.stringify(inlineReport,null,2));
+const lines=['## Lighthouse V1.7.2 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -155,7 +165,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  if(rep){for(const id of auditIds){const a=rep.audits[id];if(!a||id==='network-requests')continue;lines.push('- '+id+': '+(a.displayValue||'see JSON'));if(['largest-contentful-paint-element','lcp-breakdown-insight','lcp-discovery-insight','render-blocking-resources','render-blocking-insight','unused-css-rules','unused-javascript'].includes(id)){const detail=JSON.stringify(a.details??{});lines.push('  - '+detail.slice(0,1800).replace(/[\r\n]/g,' '));}}const req=rep.audits['network-requests']?.details?.items||[];lines.push('- Network requests: '+req.length);for(const r of [...req].sort((a,b)=>(b.transferSize||0)-(a.transferSize||0)).slice(0,5))lines.push('  - '+r.transferSize+' bytes '+r.url);}
  }
 }
-lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid).length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
+lines.push('','### Resource isolation','- Verified runs: '+isolation.filter(r=>r.valid&&r.label!=='inline').length+'/'+(pages.length*new Set(modes).size*runs*2),'- Live site requests: '+isolation.reduce((n,r)=>n+r.liveSite.length,0),'- Missing local requests: '+isolation.reduce((n,r)=>n+r.missing.length,0),'- Mocked RUM requests: '+isolation.reduce((n,r)=>n+r.mocked.length,0),'- External requests: '+isolation.reduce((n,r)=>n+r.external,0),'- Failed runs: '+failures.length,'Local HTTP lab; third-party requests remain live. Only verified runs enter medians. Missing audits are not zero findings. Unused code is navigation-only, not safe deletion advice.');
 lines.push('','### Render safety',...renderSafety.map(r=>'- '+r.mode+' / '+(r.page||'homepage')+': '+JSON.stringify(r)));
 const probeStatus=probeAvailability==='ready'?(probes.length===0?'no-samples':probes.every(p=>!p.error&&p.samples?.length)?'completed':'incomplete'):probeAvailability;
 lines.push('','### Render probe timeline');
@@ -170,6 +180,7 @@ lines.push('','### Critical CSS audit');
 for(const p of cssAudits)lines.push(JSON.stringify({label:p.label,mode:p.mode,error:p.error,stylesheets:p.audit?.stylesheets.map(s=>({url:s.url,characters:s.characters,usedCharacters:s.usedCharacters})),snapshots:p.audit?.snapshots.map(s=>({label:s.label,time:s.time,totalVisible:s.totalVisible,matched:s.matched.length})),fonts:p.audit?.dependencies.fonts,errors:p.audit?.errors}));
 await fs.writeFile(path.join(report,'probe-safety.json'),JSON.stringify(probeSafety,null,2));
 if(process.env.LH_ENFORCE_CLS==='true'&&experiment.probeRequested&&probeSafety.some(p=>!p.pass)){console.error('Probe CLS safety gate failed');process.exitCode=1;}
+lines.push('','### Inline safety',JSON.stringify({...inlineReport,comparisons:inlineReport.comparisons.map(({baselineResources,variantResources,...x})=>x)}));
 lines.push('','### Experiment identity',JSON.stringify(experiment),'- Render Probe: '+probeStatus);
 await fs.writeFile(path.join(report,'experiment.json'),JSON.stringify({...experiment,probeStatus},null,2));
 await fs.writeFile(path.join(report,'render-probe.json'),JSON.stringify(probes,null,2));
