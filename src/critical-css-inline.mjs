@@ -49,7 +49,7 @@ export async function prepareInline(extraction,report,base,rewrite){
  bytes+=Buffer.byteLength(markup);edits.push({at,markup});eligible.push({name,bytes:Buffer.byteLength(css),layer:origLayers[0],hash:hash(css)});
  }
  if(!eligible.length)throw Error('No eligible inline candidates: '+JSON.stringify(rejected));
- let html=original;for(const e of edits.sort((a,b)=>b.at-a.at))html=html.slice(0,e.at)+e.markup+html.slice(e.at);
+ let html=original; // Defer-only: no critical CSS inserted; eligibility still audited.
  const stylesheetPreservation=JSON.stringify(linksOf(original))===JSON.stringify(linksOf(html));
  if(!stylesheetPreservation)throw Error('Original stylesheet preservation failed');
  const target='font-awesome-6-brands-layer.min.css';
@@ -66,14 +66,14 @@ export async function prepareInline(extraction,report,base,rewrite){
  html=html.slice(0,loc.startOffset)+preload+'<noscript>'+fallback+'</noscript>'+html.slice(loc.endOffset);
  const defer={target,originalLink,preload,noscript:true,cspMetaAbsent:true,layer:eligible.find(x=>x.name===target).layer,originalStylesheetPreservation:stylesheetPreservation};
  await fs.writeFile(file,html);
- return {root,eligible,rejected,bytes,stylesheetPreservation,defer,originalHash:hash(original),variantHash:hash(html),deploymentEligible:false};
+ return {root,eligible,rejected,bytes:0,candidateBytes:bytes,stylesheetPreservation,defer,originalHash:hash(original),variantHash:hash(html),deploymentEligible:false};
  }catch(e){await fs.rm(root,{recursive:true,force:true});throw e;}
 }
-export async function captureInline(url,mode,report,label){
+export async function captureInline(url,mode,report,label,options={}){
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  try{
- const page=await browser.newPage({viewport:mode==='mobile'?{width:390,height:844}:{width:1350,height:940},deviceScaleFactor:1,isMobile:mode==='mobile'});
- const errors=[],requests=[],stages=[];const origin=new URL(url).origin;
+ const page=await browser.newPage({viewport:mode==='mobile'?{width:390,height:844}:{width:1350,height:940},deviceScaleFactor:1,isMobile:mode==='mobile',javaScriptEnabled:!options.noJS});
+ const errors=[],requests=[],stages=[];let delayed=0; if(options.delay)await page.route('**/*',async route=>{if(new URL(route.request().url()).pathname.endsWith('/font-awesome-6-brands-layer.min.css')){delayed++;await new Promise(r=>setTimeout(r,options.delay));}await route.continue();});const origin=new URL(url).origin;
  page.on('pageerror',e=>errors.push({kind:'script',key:String(e)}));
  page.on('requestfailed',r=>{const error=r.failure()?.errorText;errors.push({...classifyResource(r.url(),origin,r.resourceType(),error),error});});
  page.on('response',r=>requests.push({...classifyResource(r.url(),origin,r.request().resourceType()),status:r.status()}));
@@ -83,9 +83,9 @@ export async function captureInline(url,mode,report,label){
  const frames=[];let overflow=false;const pending=[];
  cdp.on('Page.screencastFrame',e=>{pending.push(cdp.send('Page.screencastFrameAck',{sessionId:e.sessionId}).catch(()=>{}));if(frames.length>=600){overflow=true;return;}if(Number.isFinite(e.metadata.timestamp))frames.push({epoch:e.metadata.timestamp*1000,data:e.data});});
  await cdp.send('Page.startScreencast',{format:'png',everyNthFrame:1});
- await page.goto(url,{waitUntil:'load',timeout:90000});
+ const response=await page.goto(url,{waitUntil:'load',timeout:90000});const headers=await response.allHeaders();const csp={enforced:headers['content-security-policy']||null,reportOnly:headers['content-security-policy-report-only']||null,scope:'local lab only'};
  await page.waitForFunction(()=>performance.getEntriesByName('first-contentful-paint').length>0,null,{timeout:45000});
- await page.waitForTimeout(350);
+ await page.waitForTimeout(700);
  async function stage(name){const data=await page.evaluate(()=>({time:performance.now(),ready:document.readyState,origin:performance.timeOrigin,events:{...window.__inlineEvents,'first-contentful-paint':performance.getEntriesByName('first-contentful-paint')[0]?.startTime},slides:[...document.querySelectorAll('.splide,.swiper')].map(e=>({id:e.id,active:e.querySelector('.is-active,.swiper-slide-active')?.id||null}))}));const file=path.join(report,'inline-'+label+'-'+mode+'-'+name+'.png');const target=data.events[name];if(name==='settled'){const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(file,Buffer.from(shot.data,'base64'));stages.push({...data,name,file,valid:true});return;}
  const frame=frames.filter(f=>f.epoch>=data.origin+target&&f.epoch<=data.origin+target+250).sort((a,b)=>a.epoch-b.epoch)[0];const valid=!!frame&&!overflow&&Number.isFinite(target);if(frame)await fs.writeFile(file,Buffer.from(frame.data,'base64'));stages.push({name,file:frame?file:null,time:frame?frame.epoch-data.origin:null,eventTime:target,lag:frame?frame.epoch-data.origin-target:null,valid,frameCount:frames.length,overflow});}
  for(const name of ['first-contentful-paint','domcontentloaded','load'])await stage(name);
@@ -100,7 +100,7 @@ export async function captureInline(url,mode,report,label){
  nodes.push({key,rect:[r.x,r.y,r.width,r.height],style:props.map(p=>s[p]),pseudo});}
  return {deferStates:window.__deferStates,deferLinks:[...document.querySelectorAll('link[data-seo-defer]')].map(e=>({href:e.href,rel:e.rel,applied:!!e.sheet})),nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus,type:r.initiatorType})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
  });
- const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages,expectedDefer:label==='inline'};
+ const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages,csp,delayed,expectedDefer:label==='inline'||label==='stress'};
  }finally{await browser.close();}
 }
 async function pixelDiff(a,b){
@@ -135,3 +135,5 @@ export async function compareInline(a,b){
  if(!visualPass)issues.push('visual or font comparison failed');if(!networkPass)issues.push('resource integrity failed');
  return {pass:visualPass&&networkPass&&deferPass,deferPass,deferLinks,firstApplied,foucWindow,frameStates:{baseline:a.deferStates,variant:b.deferStates},visualPass,networkPass,captureComplete,existingExternal,issues,geometry,geometryDetails,styles,icons,missing,extra,pixelRatio,stages,fontPass,localMissing,newResources,bad,newErrors,ignoredAnalytics:[...a.errors,...b.errors].filter(e=>e.ignored),baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors,variantErrors};
 }
+
+export async function noJSFallback(url,mode){const browser=await chromium.launch({headless:true,args:['--no-sandbox']});try{const page=await browser.newPage({javaScriptEnabled:false,viewport:mode==='mobile'?{width:390,height:844}:{width:1350,height:940}});const responses=[];page.on('response',r=>{if(new URL(r.url()).pathname.endsWith('/font-awesome-6-brands-layer.min.css'))responses.push(r.status());});const response=await page.goto(url,{waitUntil:'load',timeout:90000});const applied=await page.evaluate(()=>Array.from(document.styleSheets).some(s=>s.href&&new URL(s.href).pathname.endsWith('/font-awesome-6-brands-layer.min.css')));return {mode,applied,responses,csp:(await response.allHeaders())['content-security-policy']||null,pass:applied&&responses.some(s=>s>=200&&s<400)};}finally{await browser.close();}}
