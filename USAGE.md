@@ -68,3 +68,6 @@ Read-only audit runs with existing homepage Render Probe. CDP rule usage, matche
 
 ## V1.7.1 candidate extraction
 Standard A with probe enabled exports per-sheet mobile/desktop and identical-source unions under lighthouse-report/critical-css. No HTML changes or CSS deferral. Leaf coverage excludes enclosing grouping ranges; early DOM snapshot is best effort, not guaranteed pre-FCP. Stable CDP object handles replace positional mapping. Conservative retention of custom-property rules, font faces and keyframes; simple URL rebasing only. Candidate files are not deployable, original sheet order and cross-sheet dependencies remain required. See extraction-report.json. Existing safety gates unchanged.
+
+## V1.7.1.1 Extraction Reliability
+Candidate-only. Require all three snapshots complete (retry up to three times), compare CDP and captured HTTP body against rewritten dist, select used OR matched leaf rules, validate selector ranges and candidate syntax, validate local URL paths against dist and configured SITE_URL prefix. Missing HTTP bodies or incomplete snapshots exclude candidates. External URLs are unverified. Keyframes/font faces/custom properties remain conservatively retained; dependency report is diagnostic, not a full cross-sheet graph. No deployment eligibility.
