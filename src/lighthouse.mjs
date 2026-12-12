@@ -70,7 +70,7 @@ function diagnose(lhr){
  for(const r of requests){try{const host=new URL(r.url).host;const d=domains[host]??={requests:0,transferBytes:0};d.requests++;d.transferBytes+=r.transferSize||0;}catch{}}
  return {audits,missingAudits:auditIds.filter(id=>!audits[id]),domains};
 }
-const inlineEnabled=experiment.testProfile==='standard'&&runs===3&&experiment.deploy===false&&experiment.experiment==='preload'&&process.env.LH_RENDER_PROBE==='true'&&modes.includes('mobile')&&modes.includes('desktop')&&pages.includes('');
+const inlineEnabled=experiment.testProfile==='standard'&&runs===3&&experiment.deploy===false&&experiment.experiment==='preload'&&process.env.LH_RENDER_PROBE==='true'&&modes.includes('mobile')&&modes.includes('desktop')&&pages.length===1&&pages.includes('');
 const distBefore=inlineEnabled?await distHash():null;
 const inlineReport={schemaVersion:4,experiment:'brands-defer',repeatability:[],deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
 const captures=new Map();let prepared;
@@ -154,9 +154,8 @@ for(const mode of [...new Set(modes)])for(const page of pages){
 for(const mode of [...new Set(modes)]){if(!inlineEnabled)break;const a=rows.filter(r=>r.label==='after'&&r.mode===mode&&r.page===''),b=rows.filter(r=>r.label==='inline'&&r.mode===mode&&r.page==='');const pa=probes.find(p=>p.label==='after'&&p.mode===mode),pb=probes.find(p=>p.label==='inline'&&p.mode===mode);const cls=[a,b].map(g=>median(g.map(r=>r['cumulative-layout-shift'])));const complete=a.length===runs&&b.length===runs&&cls.every(Number.isFinite);const probePass=[pa,pb].every(p=>p&&!p.error&&p.samples?.length&&Number.isFinite(p.cls))&&pb.cls<=0.1&&pb.cls-pa.cls<=0.02; (inlineReport.safety??=[]).push({mode,complete,cls,probePass,probeCls:[pa?.cls,pb?.cls],pass:complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02&&probePass,metrics:Object.fromEntries(keys.map(k=>[k,[a,b].map(g=>median(g.map(r=>r[k])))]))});}
 inlineReport.distIntegrity={before:distBefore,after:inlineEnabled?await distHash():null};
 inlineReport.distIntegrity.pass=inlineEnabled&&inlineReport.distIntegrity.before===inlineReport.distIntegrity.after;
-const blockingTarget='font-awesome-6-brands-layer.min.css';
-inlineReport.renderBlocking=diagnostics.filter(d=>d.valid&&['after','inline'].includes(d.label)).map(d=>({label:d.label,mode:d.mode,run:d.run,audits:Object.fromEntries(['render-blocking-resources','render-blocking-insight'].map(id=>[id,d.audits?.[id]??null]))}));
-inlineReport.pass=inlineReport.repeatability.length===2&&inlineReport.repeatability.every(x=>x.pass)&&isolation.filter(r=>r.label==='inline'&&r.valid).length===runs*modes.length&&inlineReport.distIntegrity.pass&&inlineEnabled&&!inlineReport.errors.length&&inlineReport.comparisons.length===2&&inlineReport.comparisons.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
+inlineReport.renderBlocking=diagnostics.filter(d=>d.valid&&['after','inline'].includes(d.label)).map(d=>({label:d.label,mode:d.mode,run:d.run,audits:Object.fromEntries(['render-blocking-resources','render-blocking-insight'].map(id=>{const a=d.audits?.[id];return [id,a?{numericValue:a.numericValue,displayValue:a.displayValue,targetListed:JSON.stringify(a.details??{}).includes('font-awesome-6-brands-layer.min.css')}:null];}))}));
+inlineReport.pass=isolation.filter(r=>r.label!=='inline'&&r.valid).length===12&&inlineReport.repeatability.length===2&&inlineReport.repeatability.every(x=>x.pass)&&isolation.filter(r=>r.label==='inline'&&r.valid).length===runs*modes.length&&inlineReport.distIntegrity.pass&&inlineEnabled&&!inlineReport.errors.length&&inlineReport.comparisons.length===2&&inlineReport.comparisons.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
 await fs.writeFile(path.join(report,'inline-safety.json'),JSON.stringify(inlineReport,null,2));
 await fs.writeFile(path.join(report,'defer-safety.json'),JSON.stringify(inlineReport,null,2));
 const lines=['## Lighthouse V1.7.3 — isolated render diagnostics',''];
