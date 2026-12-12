@@ -83,3 +83,6 @@ Schema 3 adds throttled CDP PNG screencast, event-aligned frames within 250ms, f
 
 ## V1.7.3 Brands defer experiment
 Standard non-deploy preload/probe runs only. Three inline candidates remain required; only Brands link converts to preload/onload with noscript fallback in temporary clone. Report schema 4 and defer-safety.json. A/A and CLS gates retained. Frame state samples and FCP-to-application window are diagnostic, not proof of absence of FOUC. CSP meta rejected; production HTTP CSP not tested. No deployment.
+
+### V1.7.3.1 Critical Path Optimization
+Standard A uses Brands defer-only (no inline CSS), retains candidate eligibility and 16 KiB budget, 18 Lighthouse runs, A/A and CLS checks. Additional visual-only 5000 ms request delay and JavaScript-disabled fallback checks do not add Lighthouse runs. Schema 5 reports local CSP headers, CSS/JS response-end ranking (not causal attribution), sampled slider initialization and benefit gate (at least 5% FCP or LCP improvement, neither regresses more than 2%, both devices). Capture window extended to 700 ms; frame tolerance unchanged. No deployment; production CSP and causal JS tracing remain unverified.
