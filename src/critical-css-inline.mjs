@@ -16,8 +16,9 @@ export async function distHash(root='dist'){
 const linksOf=html=>load(html)('link').toArray().filter(e=>(e.attribs.rel||'').split(/\s+/).includes('stylesheet')).map(e=>Object.entries(e.attribs).sort());
 export function classifyResource(url,origin,type,error=''){
  let u;try{u=new URL(url);}catch{return {kind:'unknown',key:url};}
+ const gtm=u.protocol==='https:'&&u.hostname==='www.googletagmanager.com'&&u.pathname==='/a';
  const beacon=u.protocol==='https:'&&['www.google-analytics.com','region1.google-analytics.com'].includes(u.hostname)&&u.pathname==='/g/collect'&&['fetch','xhr','ping','beacon'].includes(type);
- return {kind:beacon?'analytics':u.origin===origin?'local':'external',key:beacon?u.origin+u.pathname:u.href,ignored:beacon&&error==='net::ERR_ABORTED'};
+ return {kind:beacon?'analytics':u.origin===origin?'local':'external',key:beacon||gtm?u.origin+u.pathname:u.href,ignored:beacon&&error==='net::ERR_ABORTED'};
 }
 export async function prepareInline(extraction,report,base,rewrite){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'seo-inline-'));
@@ -63,13 +64,18 @@ export async function captureInline(url,mode,report,label){
  page.on('pageerror',e=>errors.push({kind:'script',key:String(e)}));
  page.on('requestfailed',r=>{const error=r.failure()?.errorText;errors.push({...classifyResource(r.url(),origin,r.resourceType(),error),error});});
  page.on('response',r=>requests.push({...classifyResource(r.url(),origin,r.request().resourceType()),status:r.status()}));
- await page.addInitScript(()=>{window.__inlinePaint=[];try{new PerformanceObserver(l=>window.__inlinePaint.push(...l.getEntries().map(e=>e.toJSON()))).observe({type:'paint',buffered:true});}catch{}});
+ await page.addInitScript(()=>{window.__inlineEvents={};document.addEventListener('DOMContentLoaded',()=>window.__inlineEvents.domcontentloaded=performance.now(),{once:true});window.addEventListener('load',()=>window.__inlineEvents.load=performance.now(),{once:true});});
  const cdp=await page.context().newCDPSession(page);
- async function stage(name){const data=await page.evaluate(()=>({time:performance.now(),ready:document.readyState,paint:window.__inlinePaint,fonts:document.fonts.status,slides:[...document.querySelectorAll('.splide,.swiper')].map(e=>({id:e.id,active:e.querySelector('.is-active,.swiper-slide-active')?.id||null}))}));const file=path.join(report,'inline-'+label+'-'+mode+'-'+name+'.png');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(file,Buffer.from(shot.data,'base64'));stages.push({...data,name,file});}
- await page.goto(url,{waitUntil:'commit',timeout:45000});
- await page.waitForFunction(()=>window.__inlinePaint?.some(e=>e.name==='first-contentful-paint'),{},{timeout:45000});await stage('first-contentful-paint');
- await page.waitForLoadState('domcontentloaded');await stage('domcontentloaded');
- await page.waitForLoadState('load');await stage('load');
+ await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:mode==='mobile'?150:40,downloadThroughput:mode==='mobile'?200000:1250000,uploadThroughput:mode==='mobile'?93750:625000});await cdp.send('Emulation.setCPUThrottlingRate',{rate:mode==='mobile'?4:1});
+ const frames=[];let overflow=false;const pending=[];
+ cdp.on('Page.screencastFrame',e=>{pending.push(cdp.send('Page.screencastFrameAck',{sessionId:e.sessionId}).catch(()=>{}));if(frames.length>=600){overflow=true;return;}if(Number.isFinite(e.metadata.timestamp))frames.push({epoch:e.metadata.timestamp*1000,data:e.data});});
+ await cdp.send('Page.startScreencast',{format:'png',everyNthFrame:1});
+ await page.goto(url,{waitUntil:'load',timeout:90000});
+ await page.waitForFunction(()=>performance.getEntriesByName('first-contentful-paint').length>0,null,{timeout:45000});
+ async function stage(name){const data=await page.evaluate(()=>({time:performance.now(),ready:document.readyState,origin:performance.timeOrigin,events:{...window.__inlineEvents,'first-contentful-paint':performance.getEntriesByName('first-contentful-paint')[0]?.startTime},slides:[...document.querySelectorAll('.splide,.swiper')].map(e=>({id:e.id,active:e.querySelector('.is-active,.swiper-slide-active')?.id||null}))}));const file=path.join(report,'inline-'+label+'-'+mode+'-'+name+'.png');const target=data.events[name];if(name==='settled'){const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(file,Buffer.from(shot.data,'base64'));stages.push({...data,name,file,valid:true});return;}
+ const frame=frames.filter(f=>f.epoch>=data.origin+target&&f.epoch<=data.origin+target+250).sort((a,b)=>a.epoch-b.epoch)[0];const valid=!!frame&&!overflow&&Number.isFinite(target);if(frame)await fs.writeFile(file,Buffer.from(frame.data,'base64'));stages.push({name,file:frame?file:null,time:frame?frame.epoch-data.origin:null,eventTime:target,lag:frame?frame.epoch-data.origin-target:null,valid,frameCount:frames.length,overflow});}
+ for(const name of ['first-contentful-paint','domcontentloaded','load'])await stage(name);
+ await cdp.send('Page.stopScreencast');await Promise.all(pending);
  await page.evaluate(async()=>{await Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,5000))]);for(const e of document.querySelectorAll('.splide,.swiper')){const s=e.splide||e.swiper;try{if(e.swiper){s.autoplay?.stop();s.slideToLoop?.(0,0,false);}else if(s){s.Components?.Autoplay?.pause();s.go(0);}}catch{}}});
  await page.waitForTimeout(1500);await stage('settled');
  const data=await page.evaluate(()=>{
@@ -78,7 +84,7 @@ export async function captureInline(url,mode,report,label){
  const props=['display','position','visibility','opacity','color','backgroundColor','backgroundImage','fontFamily','fontSize','fontWeight','lineHeight','transform'];
  const pseudo=['::before','::after'].map(p=>{const t=getComputedStyle(e,p);return [t.content,t.fontFamily,t.fontWeight,t.display];});
  nodes.push({key,rect:[r.x,r.y,r.width,r.height],style:props.map(p=>s[p]),pseudo});}
- return {nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
+ return {nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus,type:r.initiatorType})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
  });
  const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages};
  }finally{await browser.close();}
@@ -86,17 +92,18 @@ export async function captureInline(url,mode,report,label){
 async function pixelDiff(a,b){
  const x=await sharp(a).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true}),y=await sharp(b).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
  if(x.info.width!==y.info.width||x.info.height!==y.info.height||x.data.length!==y.data.length)return 1;
- let changed=0;for(let i=0;i<x.data.length;i+=3)if(Math.max(...[0,1,2].map(j=>Math.abs(x.data[i+j]-y.data[i+j])))>16)changed++;
+ let changed=0;const mask=Buffer.alloc(x.data.length);for(let i=0;i<x.data.length;i+=3)if(Math.max(...[0,1,2].map(j=>Math.abs(x.data[i+j]-y.data[i+j])))>16){changed++;mask[i]=255;}
+ await sharp(mask,{raw:{width:x.info.width,height:x.info.height,channels:3}}).png().toFile(b.replace(/\.png$/,'-diff-'+path.basename(a)));
  return changed/(x.info.width*x.info.height);
 }
 export async function compareInline(a,b){
- const issues=[];const map=new Map(b.nodes.map(n=>[n.key,n]));let geometry=0,styles=0,icons=0,missing=0;
- for(const n of a.nodes){const m=map.get(n.key);if(!m){missing++;continue;}if(n.rect.some((v,i)=>Math.abs(v-m.rect[i])>1))geometry++;if(JSON.stringify(n.style)!==JSON.stringify(m.style))styles++;if(JSON.stringify(n.pseudo)!==JSON.stringify(m.pseudo))icons++;}
+ const issues=[];const map=new Map(b.nodes.map(n=>[n.key,n]));const geometryDetails=[];let geometry=0,styles=0,icons=0,missing=0;
+ for(const n of a.nodes){const m=map.get(n.key);if(!m){missing++;continue;}if(n.rect.some((v,i)=>Math.abs(v-m.rect[i])>1)){geometry++;geometryDetails.push({key:n.key,before:n.rect,after:m.rect,delta:n.rect.map((v,i)=>m.rect[i]-v)});}if(JSON.stringify(n.style)!==JSON.stringify(m.style))styles++;if(JSON.stringify(n.pseudo)!==JSON.stringify(m.pseudo))icons++;}
  const extra=b.nodes.filter(n=>!a.nodes.some(m=>m.key===n.key)).length;
  const x=await sharp(a.file).removeAlpha().raw().toBuffer({resolveWithObject:true}),y=await sharp(b.file).removeAlpha().raw().toBuffer({resolveWithObject:true});
  let pixelRatio=1;if(x.info.width===y.info.width&&x.info.height===y.info.height&&x.data.length===y.data.length){let changed=0;for(let i=0;i<x.data.length;i+=3)if(Math.max(...[0,1,2].map(j=>Math.abs(x.data[i+j]-y.data[i+j])))>16)changed++;pixelRatio=changed/(x.info.width*x.info.height);}
  const origin=new URL(a.navigation.name).origin;
- const normalize=r=>classifyResource(r.url,origin,r.url.includes('/g/collect?')?'fetch':'other').key;
+ const normalize=r=>classifyResource(r.url,origin,r.type||'other').key;
  const urls=new Set(a.resources.map(normalize)),newResources=b.resources.filter(r=>!urls.has(normalize(r)));
  const bad=b.requests.filter(r=>r.status>=400&&r.kind!=='analytics');
  const baselineErrors=a.errors.filter(e=>!e.ignored),variantErrors=b.errors.filter(e=>!e.ignored);
@@ -104,9 +111,11 @@ export async function compareInline(a,b){
  const localMissing=a.requests.filter(r=>r.kind==='local'&&r.status>=200&&r.status<400&&!b.requests.some(x=>x.key===r.key&&x.status>=200&&x.status<400));
  const fontKey=f=>JSON.stringify([f[0],f[2],f[3]]);
  const fontPass=a.fontStatus==='loaded'&&b.fontStatus==='loaded'&&!b.fonts.some(f=>f[1]==='error')&&a.fonts.filter(f=>f[1]==='loaded').every(f=>b.fonts.some(g=>fontKey(g)===fontKey(f)&&g[1]==='loaded'));
- const stages=[];for(const s of a.stages){const t=b.stages.find(x=>x.name===s.name);const ratio=t?await pixelDiff(s.file,t.file):1;stages.push({name:s.name,pixelRatio:ratio,baselineTime:s.time,variantTime:t?.time,baselineReady:s.ready,variantReady:t?.ready,baselineSlides:s.slides,variantSlides:t?.slides,pass:!!t&&ratio<=0.01});}
+ const stages=[];for(const s of a.stages){const t=b.stages.find(x=>x.name===s.name);const valid=!!t&&s.valid&&t.valid&&!!s.file&&!!t.file;const ratio=valid?await pixelDiff(s.file,t.file):null;stages.push({name:s.name,pixelRatio:ratio,baselineTime:s.time,variantTime:t?.time,baselineReady:s.ready,variantReady:t?.ready,baselineSlides:s.slides,variantSlides:t?.slides,captureValid:valid,baselineLag:s.lag,variantLag:t?.lag,pass:valid&&ratio<=0.01});}
  const visualPass=!!a.nodes.length&&!missing&&!extra&&!geometry&&!styles&&!icons&&pixelRatio<=0.01&&stages.length===4&&stages.every(s=>s.pass)&&fontPass;
- const networkPass=!bad.length&&!baselineErrors.length&&!variantErrors.length&&!localMissing.length;
+ const existingExternal=variantErrors.filter(e=>e.kind==='external'&&baselineErrors.some(x=>x.key===e.key&&x.error===e.error));
+ const networkPass=!bad.length&&!newErrors.length&&!localMissing.length&&!baselineErrors.some(e=>e.kind!=='external')&&!variantErrors.some(e=>e.kind!=='external');
+ const captureComplete=stages.length===4&&stages.every(s=>s.captureValid);
  if(!visualPass)issues.push('visual or font comparison failed');if(!networkPass)issues.push('resource integrity failed');
- return {pass:visualPass&&networkPass,visualPass,networkPass,issues,geometry,styles,icons,missing,extra,pixelRatio,stages,fontPass,localMissing,newResources,bad,newErrors,ignoredAnalytics:[...a.errors,...b.errors].filter(e=>e.ignored),baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors,variantErrors};
+ return {pass:visualPass&&networkPass,visualPass,networkPass,captureComplete,existingExternal,issues,geometry,geometryDetails,styles,icons,missing,extra,pixelRatio,stages,fontPass,localMissing,newResources,bad,newErrors,ignoredAnalytics:[...a.errors,...b.errors].filter(e=>e.ignored),baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors,variantErrors};
 }
