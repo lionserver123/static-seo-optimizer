@@ -10,7 +10,7 @@ export async function fontInventory(root){
  async function walk(dir){for(const e of await fs.readdir(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.isDirectory())await walk(p);else if(e.isFile()&&fontExt.test(p)){const b=await fs.readFile(p);files.push({path:path.relative(root,p),bytes:b.length,format:path.extname(p).slice(1),signature:b.subarray(0,4).toString('hex'),sha256:createHash('sha256').update(b).digest('hex')});}else if(e.isFile()&&/\.css$/i.test(p)){try{postcss.parse(await fs.readFile(p,'utf8'),{from:p}).walkAtRules('font-face',n=>{const d={};n.walkDecls(x=>d[x.prop.toLowerCase()]=x.value);faces.push({file:path.relative(root,p),family:clean(d['font-family']),weight:d['font-weight']||'normal',style:d['font-style']||'normal',display:d['font-display']||'auto',unicodeRange:d['unicode-range']||null,src:d.src||null,iconProtected:icon.test(d['font-family']||'')});});}catch(e){errors.push({file:path.relative(root,p),error:String(e)});}}}}
  await walk(root);
  const groups=(items,key)=>{const m=new Map();for(const x of items){const k=key(x);if(!m.has(k))m.set(k,[]);m.get(k).push(x);}return [...m.values()].filter(x=>x.length>1);};
- return {files,faces,errors,duplicateFiles:groups(files,x=>x.sha256),duplicateDeclarations:groups(faces,x=>JSON.stringify([x.family,x.weight,x.style,x.display,x.unicodeRange,x.src,x.file.replace(/[^/]+$/,'')])),nonWoff2:files.filter(x=>x.format!=='woff2'),scope:'external CSS files in dist; inline and remote declarations observed separately in browser where accessible'};
+ return {files,faces,errors,duplicateFiles:groups(files,x=>x.sha256),duplicateDeclarations:groups(faces,x=>JSON.stringify([x.family,x.weight,x.style,x.display,x.unicodeRange,x.src,x.file.replace(/[^/]+$/,'')])),nonWoff2:files.filter(x=>x.format!=='woff2'),woff2SignatureMismatch:files.filter(x=>x.format.toLowerCase()==='woff2'&&x.signature!=='774f4632'),scope:'external CSS files in dist; inline and remote declarations observed separately in browser where accessible'};
 }
 export function browserFontSnapshot(){
  const visible=[],faces=[],inaccessible=[],scripts=[],links=[];
@@ -27,6 +27,9 @@ export function analyzeCapture(c,mode,label){
  const usage=s.visible.map(x=>({...x,iconProtected:icon.test(x.family)}));
  const candidates=fontRequests.map(r=>({url:r.url,bytes:r.bytes,start:r.start,end:r.end,eligible:false,reason:'Requires verified rendered face-to-URL mapping, CORS and repeated timing evidence; no automatic preload'}));
  const weights=[...new Set(usage.map(x=>x.family+' | '+x.weight))];
+ const duplicateRequests=fontRequests.filter((r,i)=>fontRequests.findIndex(x=>x.url===r.url)!==i);
+ const fontPreloads=s.links.filter(x=>x.as==='font');
+ const fontDisplayCounts={};for(const f of s.faces)fontDisplayCounts[f.display]=(fontDisplayCounts[f.display]||0)+1;
  const js=c.resources.filter(r=>r.type==='script'||/\.m?js$/i.test(new URL(r.url).pathname)).sort((a,b)=>b.end-a.end);
- return {mode,label,scope:'settled viewport computed families, not actual glyph attribution',snapshot:s,usage,weights,fontRequests,google,preloadCandidates:candidates,iconProtected:usage.filter(x=>x.iconProtected),clsRisk:{shifts:c.fontShifts||[],fontEvents:c.fontEvents||[],causality:'not established'},javascript:{scripts:s.scripts,requests:js,sliderInitialized:c.deferStates.find(x=>x.slider)?.time,navigation:c.navigation,longTasks:c.fontLongTasks||[],dependencyGraphVerified:false}};
+ return {mode,label,scope:'settled viewport computed families, not actual glyph attribution',snapshot:s,usage,weights,fontRequests,duplicateRequests,fontPreloads,fontDisplayCounts,google,preloadCandidates:candidates,iconProtected:usage.filter(x=>x.iconProtected),clsRisk:{shifts:c.fontShifts||[],fontEvents:c.fontEvents||[],causality:'not established'},javascript:{scripts:s.scripts,requests:js,sliderInitialized:c.deferStates.find(x=>x.slider)?.time,navigation:c.navigation,longTasks:c.fontLongTasks||[],dependencyGraphVerified:false}};
 }
