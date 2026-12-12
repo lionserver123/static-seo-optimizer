@@ -80,3 +80,6 @@ Report schema 2: exact GA HTTPS beacon endpoint and resource-type classification
 
 ## V1.7.2.2 Render Capture Reliability
 Schema 3 adds throttled CDP PNG screencast, event-aligned frames within 250ms, fail-closed missing/overflow gate, A/A repeat capture per device, geometry details and red pixel masks. Existing matching external request failures are reported separately; new failures and local failures remain blocking. GTM /a normalization is for reporting only. Screencast frames are compositor samples, not guaranteed at every event; no frame means inconclusive/fail, not a substituted late screenshot. Standard retains 18 Lighthouse runs. No defer or deployment.
+
+## V1.7.3 Brands defer experiment
+Standard non-deploy preload/probe runs only. Three inline candidates remain required; only Brands link converts to preload/onload with noscript fallback in temporary clone. Report schema 4 and defer-safety.json. A/A and CLS gates retained. Frame state samples and FCP-to-application window are diagnostic, not proof of absence of FOUC. CSP meta rejected; production HTTP CSP not tested. No deployment.
