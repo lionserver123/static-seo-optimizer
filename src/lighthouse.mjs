@@ -1,4 +1,4 @@
-import {prepareInline,captureInline,compareInline,distHash} from './critical-css-inline.mjs';
+import {prepareInline,captureInline,compareInline,distHash,noJSFallback} from './critical-css-inline.mjs';
 import {exportCandidates} from './critical-css-extract.mjs';
 import {probe} from './render-probe.mjs';
 import http from 'node:http';
@@ -72,7 +72,7 @@ function diagnose(lhr){
 }
 const inlineEnabled=experiment.testProfile==='standard'&&runs===3&&experiment.deploy===false&&experiment.experiment==='preload'&&process.env.LH_RENDER_PROBE==='true'&&modes.includes('mobile')&&modes.includes('desktop')&&pages.length===1&&pages.includes('');
 const distBefore=inlineEnabled?await distHash():null;
-const inlineReport={schemaVersion:4,experiment:'brands-defer',repeatability:[],deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
+const inlineReport={schemaVersion:5,experiment:'brands-defer-only',stress:[],noJS:[],criticalPath:[],repeatability:[],deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
 const captures=new Map();let prepared;
 for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnabled?[['inline',null]]:[])]){
  if(label==='inline'){try{prepared=await prepareInline(await exportCandidates(probes,report,base,rewriteText),report,base,rewriteText);const {root,...meta}=prepared;inlineReport.preparation=meta;}catch(e){inlineReport.errors.push(String(e));break;}}
@@ -112,7 +112,7 @@ for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnable
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
   if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode,path.join(out,'screenshots'))});}catch(e){probes.push({label,mode,page,error:String(e)});}}
-  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);if(label==='after'){captures.set(mode,capture);const repeat=await captureInline(url,mode,report,'after-repeat');inlineReport.repeatability.push({mode,...await compareInline(capture,repeat)});}else inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
+  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);if(label==='after'){captures.set(mode,capture);const repeat=await captureInline(url,mode,report,'after-repeat');inlineReport.repeatability.push({mode,...await compareInline(capture,repeat)});}else {inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});const stress=await captureInline(url,mode,report,'stress',{delay:5000});const comparison=await compareInline(captures.get(mode),stress);inlineReport.stress.push({mode,delay:5000,delayed:stress.delayed,csp:stress.csp,pass:comparison.pass&&stress.delayed>0&&comparison.foucWindow>0,foucWindow:comparison.foucWindow,stages:comparison.stages,issues:comparison.issues});inlineReport.noJS.push(await noJSFallback(url,mode));}inlineReport.criticalPath.push({label,mode,csp:capture.csp,sliderInitialized:capture.deferStates.find(x=>x.slider)?.time,firstApplied:capture.deferStates.find(x=>x.applied)?.time,navigation:capture.navigation,resources:capture.resources.filter(x=>/\.(css|js)(\?|$)/i.test(x.url)).sort((a,b)=>b.end-a.end).slice(0,40)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
   for(let i=1;i<=runs;i++){try{
    served.clear();
    const file=path.join(out,'run-'+i);
@@ -156,9 +156,13 @@ inlineReport.distIntegrity={before:distBefore,after:inlineEnabled?await distHash
 inlineReport.distIntegrity.pass=inlineEnabled&&inlineReport.distIntegrity.before===inlineReport.distIntegrity.after;
 inlineReport.renderBlocking=diagnostics.filter(d=>d.valid&&['after','inline'].includes(d.label)).map(d=>({label:d.label,mode:d.mode,run:d.run,audits:Object.fromEntries(['render-blocking-resources','render-blocking-insight'].map(id=>{const a=d.audits?.[id];return [id,a?{numericValue:a.numericValue,displayValue:a.displayValue,targetListed:JSON.stringify(a.details??{}).includes('font-awesome-6-brands-layer.min.css')}:null];}))}));
 inlineReport.pass=isolation.filter(r=>r.label!=='inline'&&r.valid).length===12&&inlineReport.repeatability.length===2&&inlineReport.repeatability.every(x=>x.pass)&&isolation.filter(r=>r.label==='inline'&&r.valid).length===runs*modes.length&&inlineReport.distIntegrity.pass&&inlineEnabled&&!inlineReport.errors.length&&inlineReport.comparisons.length===2&&inlineReport.comparisons.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
+inlineReport.benefit=(inlineReport.safety||[]).map(x=>{const improvement=k=>{const [a,b]=x.metrics[k];return a>0&&Number.isFinite(b)?(a-b)/a:null;};const fcp=improvement('first-contentful-paint'),lcp=improvement('largest-contentful-paint');return {mode:x.mode,fcp,lcp,pass:Number.isFinite(fcp)&&Number.isFinite(lcp)&&Math.max(fcp,lcp)>=0.05&&Math.min(fcp,lcp)>=-0.02};});
+inlineReport.renderBlockingPass=['after','inline'].every(label=>inlineReport.renderBlocking.filter(x=>x.label===label).length===6&&inlineReport.renderBlocking.filter(x=>x.label===label).every(x=>Object.values(x.audits).every(a=>a&&a.targetListed===(label==='after'))));
+inlineReport.recommendationEligible=inlineReport.pass&&inlineReport.renderBlockingPass&&inlineReport.benefit.length===2&&inlineReport.benefit.every(x=>x.pass)&&inlineReport.stress.length===2&&inlineReport.stress.every(x=>x.pass)&&inlineReport.noJS.length===2&&inlineReport.noJS.every(x=>x.pass);
+await fs.writeFile(path.join(report,'critical-path.json'),JSON.stringify({rankingPolicy:'latest CSS/JS response end; correlation only',paths:inlineReport.criticalPath,benefit:inlineReport.benefit,stress:inlineReport.stress,noJS:inlineReport.noJS},null,2));
 await fs.writeFile(path.join(report,'inline-safety.json'),JSON.stringify(inlineReport,null,2));
 await fs.writeFile(path.join(report,'defer-safety.json'),JSON.stringify(inlineReport,null,2));
-const lines=['## Lighthouse V1.7.3 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.7.3.1 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
