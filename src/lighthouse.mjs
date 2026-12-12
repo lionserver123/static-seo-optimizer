@@ -1,3 +1,4 @@
+import {fontInventory,analyzeCapture} from './font-audit.mjs';
 import {prepareInline,captureInline,compareInline,distHash,noJSFallback} from './critical-css-inline.mjs';
 import {exportCandidates} from './critical-css-extract.mjs';
 import {probe} from './render-probe.mjs';
@@ -74,6 +75,8 @@ const inlineEnabled=experiment.testProfile==='standard'&&runs===3&&experiment.de
 const distBefore=inlineEnabled?await distHash():null;
 const inlineReport={schemaVersion:5,experiment:'brands-defer-only',stress:[],noJS:[],criticalPath:[],repeatability:[],deploymentEligible:false,enabled:inlineEnabled,pass:false,comparisons:[],errors:[]};
 const captures=new Map();let prepared;
+const fontReport={schemaVersion:1,readOnly:true,deploymentEligible:false,inventory:null,captures:[],errors:[]};
+if(inlineEnabled)try{fontReport.inventory=await fontInventory('dist');}catch(e){fontReport.errors.push(String(e));}
 for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnabled?[['inline',null]]:[])]){
  if(label==='inline'){try{prepared=await prepareInline(await exportCandidates(probes,report,base,rewriteText),report,base,rewriteText);const {root,...meta}=prepared;inlineReport.preparation=meta;}catch(e){inlineReport.errors.push(String(e));break;}}
  const root=path.resolve(label==='inline'?prepared.root:dir);
@@ -112,7 +115,7 @@ for(const [label,dir] of [['before','website'],['after','dist'],...(inlineEnable
   const out=path.join(report,label,mode,'page-'+pageIndex);await fs.mkdir(out,{recursive:true});
   const url='http://127.0.0.1:4173'+prefix+page.split('/').map(encodeURIComponent).join('/');
   if(process.env.LH_RENDER_PROBE==='true'&&page===''){try{probes.push({label,mode,page,...await probe(url,mode,path.join(out,'screenshots'))});}catch(e){probes.push({label,mode,page,error:String(e)});}}
-  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);if(label==='after'){captures.set(mode,capture);const repeat=await captureInline(url,mode,report,'after-repeat');inlineReport.repeatability.push({mode,...await compareInline(capture,repeat)});}else {inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});const stress=await captureInline(url,mode,report,'stress',{delay:5000});const comparison=await compareInline(captures.get(mode),stress);inlineReport.stress.push({mode,delay:5000,delayed:stress.delayed,csp:stress.csp,pass:comparison.pass&&stress.delayed>0&&comparison.foucWindow>0,foucWindow:comparison.foucWindow,stages:comparison.stages,issues:comparison.issues});inlineReport.noJS.push(await noJSFallback(url,mode));}inlineReport.criticalPath.push({label,mode,csp:capture.csp,sliderInitialized:capture.deferStates.find(x=>x.slider)?.time,firstApplied:capture.deferStates.find(x=>x.applied)?.time,navigation:capture.navigation,resources:capture.resources.filter(x=>/\.(css|js)(\?|$)/i.test(x.url)).sort((a,b)=>b.end-a.end).slice(0,40)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
+  if(inlineEnabled&&page===''&&label!=='before'){try{const capture=await captureInline(url,mode,report,label);try{fontReport.captures.push(analyzeCapture(capture,mode,label));}catch(e){fontReport.errors.push(mode+' '+label+': '+String(e));}if(label==='after'){captures.set(mode,capture);const repeat=await captureInline(url,mode,report,'after-repeat');inlineReport.repeatability.push({mode,...await compareInline(capture,repeat)});}else {inlineReport.comparisons.push({mode,...await compareInline(captures.get(mode),capture)});const stress=await captureInline(url,mode,report,'stress',{delay:5000});const comparison=await compareInline(captures.get(mode),stress);inlineReport.stress.push({mode,delay:5000,delayed:stress.delayed,csp:stress.csp,pass:comparison.pass&&stress.delayed>0&&comparison.foucWindow>0,foucWindow:comparison.foucWindow,stages:comparison.stages,issues:comparison.issues});inlineReport.noJS.push(await noJSFallback(url,mode));}inlineReport.criticalPath.push({label,mode,csp:capture.csp,sliderInitialized:capture.deferStates.find(x=>x.slider)?.time,firstApplied:capture.deferStates.find(x=>x.applied)?.time,navigation:capture.navigation,resources:capture.resources.filter(x=>/\.(css|js)(\?|$)/i.test(x.url)).sort((a,b)=>b.end-a.end).slice(0,40)});}catch(e){inlineReport.errors.push(mode+' '+label+': '+String(e));}}
   for(let i=1;i<=runs;i++){try{
    served.clear();
    const file=path.join(out,'run-'+i);
@@ -162,7 +165,7 @@ inlineReport.recommendationEligible=inlineReport.pass&&inlineReport.renderBlocki
 await fs.writeFile(path.join(report,'critical-path.json'),JSON.stringify({rankingPolicy:'latest CSS/JS response end; correlation only',paths:inlineReport.criticalPath,benefit:inlineReport.benefit,stress:inlineReport.stress,noJS:inlineReport.noJS},null,2));
 await fs.writeFile(path.join(report,'inline-safety.json'),JSON.stringify(inlineReport,null,2));
 await fs.writeFile(path.join(report,'defer-safety.json'),JSON.stringify(inlineReport,null,2));
-const lines=['## Lighthouse V1.7.3.1 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.7.4 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -188,6 +191,13 @@ await fs.writeFile(path.join(report,'critical-css-audit.json'),JSON.stringify(cs
 lines.push('','### Critical CSS audit');
 for(const p of cssAudits)lines.push(JSON.stringify({label:p.label,mode:p.mode,error:p.error,stylesheets:p.audit?.stylesheets.map(s=>({url:s.url,characters:s.characters,usedCharacters:s.usedCharacters})),snapshots:p.audit?.snapshots.map(s=>({label:s.label,time:s.time,totalVisible:s.totalVisible,matched:s.matched.length})),fonts:p.audit?.dependencies.fonts,errors:p.audit?.errors}));
 await fs.writeFile(path.join(report,'probe-safety.json'),JSON.stringify(probeSafety,null,2));
+fontReport.distIntegrity=inlineReport.distIntegrity;
+fontReport.probeSafety=probeSafety;
+fontReport.lighthouse={verified:isolation.filter(x=>x.valid).length,expected:18};
+fontReport.complete=inlineEnabled&&fontReport.captures.length===4&&!!fontReport.inventory&&!fontReport.errors.length&&!fontReport.inventory.errors.length&&fontReport.distIntegrity.pass&&fontReport.lighthouse.verified===18&&probeSafety.every(x=>x.pass)&&inlineReport.safety?.length===2&&inlineReport.safety.every(x=>x.pass);
+await fs.writeFile(path.join(report,'font-optimization.json'),JSON.stringify(fontReport,null,2));
+await fs.writeFile(path.join(report,'javascript-critical-path.json'),JSON.stringify({readOnly:true,paths:fontReport.captures.map(x=>({mode:x.mode,label:x.label,...x.javascript}))},null,2));
+lines.push('','### Font optimization audit',JSON.stringify({complete:fontReport.complete,errors:fontReport.errors,inventory:fontReport.inventory&&{files:fontReport.inventory.files.length,faces:fontReport.inventory.faces.length,parseErrors:fontReport.inventory.errors,duplicateFiles:fontReport.inventory.duplicateFiles.length,duplicateDeclarations:fontReport.inventory.duplicateDeclarations.length,nonWoff2:fontReport.inventory.nonWoff2.length},captures:fontReport.captures.map(x=>({mode:x.mode,label:x.label,visible:x.usage.length,weights:x.weights,loaded:x.snapshot.loaded.filter(f=>f.status==='loaded'),inaccessible:x.snapshot.inaccessible,fontRequests:x.fontRequests,google:x.google,iconProtected:x.iconProtected.length,shifts:x.clsRisk.shifts.length,sliderInitialized:x.javascript.sliderInitialized,js:x.javascript.requests.slice(0,12)}))}));
 if(process.env.LH_ENFORCE_CLS==='true'&&experiment.probeRequested&&probeSafety.some(p=>!p.pass)){console.error('Probe CLS safety gate failed');process.exitCode=1;}
 lines.push('','### Inline isolation',JSON.stringify({verified:isolation.filter(r=>r.label==='inline'&&r.valid).length,total:isolation.filter(r=>r.label==='inline').length}));
 lines.push('','### Inline safety',JSON.stringify({...inlineReport,repeatability:inlineReport.repeatability.map(({baselineResources,variantResources,frameStates,...x})=>x),comparisons:inlineReport.comparisons.map(({baselineResources,variantResources,frameStates,...x})=>x)}));
