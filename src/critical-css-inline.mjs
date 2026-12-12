@@ -1,3 +1,4 @@
+import {browserFontSnapshot} from './font-audit.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -78,6 +79,7 @@ export async function captureInline(url,mode,report,label,options={}){
  page.on('requestfailed',r=>{const error=r.failure()?.errorText;errors.push({...classifyResource(r.url(),origin,r.resourceType(),error),error});});
  page.on('response',r=>requests.push({...classifyResource(r.url(),origin,r.request().resourceType()),status:r.status()}));
  await page.addInitScript(()=>{window.__inlineEvents={};window.__deferStates=[];const sample=()=>{const e=document.querySelector('link[data-seo-defer]');const s=document.querySelector('main .splide');window.__deferStates.push({time:performance.now(),rel:e?.rel||null,applied:!!e?.sheet,fonts:document.fonts.status,slider:s?.classList.contains('is-initialized')||false,active:s?.querySelector('.is-active')?.id||null});if(window.__deferStates.length<3000)requestAnimationFrame(sample);};requestAnimationFrame(sample);document.addEventListener('DOMContentLoaded',()=>window.__inlineEvents.domcontentloaded=performance.now(),{once:true});window.addEventListener('load',()=>window.__inlineEvents.load=performance.now(),{once:true});});
+ await page.addInitScript(()=>{window.__fontShifts=[];window.__fontEvents=[];window.__fontLongTasks=[];for(const [type,key] of [['layout-shift','__fontShifts'],['longtask','__fontLongTasks']])try{new PerformanceObserver(list=>{for(const e of list.getEntries())if(window[key].length<1000)window[key].push({time:e.startTime,duration:e.duration,value:e.value,hadRecentInput:e.hadRecentInput,sources:e.sources?.map(s=>({id:s.node?.id||null,tag:s.node?.nodeName||null}))});}).observe({type,buffered:true});}catch{};for(const name of ['loading','loadingdone','loadingerror'])document.fonts.addEventListener(name,e=>window.__fontEvents.push({name,time:performance.now(),faces:[...(e.fontfaces||[])].map(f=>({family:f.family,weight:f.weight,status:f.status}))}));});
  const cdp=await page.context().newCDPSession(page);
  await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:mode==='mobile'?150:40,downloadThroughput:mode==='mobile'?200000:1250000,uploadThroughput:mode==='mobile'?93750:625000});await cdp.send('Emulation.setCPUThrottlingRate',{rate:mode==='mobile'?4:1});
  const frames=[];let overflow=false;const pending=[];
@@ -100,6 +102,7 @@ export async function captureInline(url,mode,report,label,options={}){
  nodes.push({key,rect:[r.x,r.y,r.width,r.height],style:props.map(p=>s[p]),pseudo});}
  return {deferStates:window.__deferStates,deferLinks:[...document.querySelectorAll('link[data-seo-defer]')].map(e=>({href:e.href,rel:e.rel,applied:!!e.sheet})),nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus,type:r.initiatorType})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
  });
+ data.fontAudit=await page.evaluate(browserFontSnapshot);Object.assign(data,await page.evaluate(()=>({fontShifts:window.__fontShifts,fontEvents:window.__fontEvents,fontLongTasks:window.__fontLongTasks}))); 
  const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages,csp,delayed,expectedDefer:label==='inline'||label==='stress'};
  }finally{await browser.close();}
 }
