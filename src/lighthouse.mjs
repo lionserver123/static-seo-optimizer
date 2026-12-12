@@ -143,7 +143,7 @@ for(const mode of [...new Set(modes)])for(const page of pages){
  const pass=complete&&cls[1]<=0.1&&cls[1]-cls[0]<=0.02;
  renderSafety.push({mode,page,cls,phases,complete,pass});
 }
-const lines=['## Lighthouse V1.7.1 — isolated render diagnostics',''];
+const lines=['## Lighthouse V1.7.1.1 — isolated render diagnostics',''];
 for(const mode of [...new Set(modes)])for(const page of pages){
  lines.push('### '+mode+' / '+(page||'homepage'),'','| Metric | Before median | After median |','|---|---:|---:|');
  for(const k of keys){const vals=['before','after'].map(l=>median(rows.filter(r=>r.label===l&&r.mode===mode&&r.page===page).map(r=>r[k])));lines.push('| '+k+' | '+vals.map(v=>v===null?'N/A':v.toFixed(2)).join(' | ')+' |');}
@@ -163,7 +163,7 @@ for(const p of probes){const samples=p.samples||[];lines.push('- '+JSON.stringif
 const probeSafety=modes.map(mode=>{const b=probes.find(p=>p.mode===mode&&p.label==='before'),a=probes.find(p=>p.mode===mode&&p.label==='after');const complete=[b,a].every(p=>p&&!p.error&&p.samples?.length&&Number.isFinite(p.cls));return {mode,complete,before:b?.cls,after:a?.cls,pass:!!complete&&a.cls<=0.1&&a.cls-b.cls<=0.02};});
 lines.push('','### Probe CLS safety',...probeSafety.map(p=>JSON.stringify(p)));
 for(const p of probes){const urls=new Set((p.lcp||[]).map(e=>e.url).filter(Boolean));lines.push('- Dependency summary: '+JSON.stringify({label:p.label,mode:p.mode,events:p.events,cls:p.cls,resources:p.resources?.filter(r=>urls.has(r.name)),duplicates:p.duplicates?.filter(r=>urls.has(r.url)),longTasks:p.longTasks?.length,geometry:p.geometry?.length,styleDiffs:p.styleDiffs?.length,backgrounds:p.backgrounds?.filter(r=>r.image!=='none').slice(0,30),screenshots:p.screenshots,observerErrors:p.observerErrors}));}
-try{const extraction=await exportCandidates(probes,report);lines.push('','### Critical CSS extraction',JSON.stringify(extraction));}catch(e){lines.push('Critical CSS extraction error: '+String(e));}
+try{const extraction=await exportCandidates(probes,report,base,rewriteText);lines.push('','### Critical CSS extraction',JSON.stringify(extraction));}catch(e){lines.push('Critical CSS extraction error: '+String(e));}
 const cssAudits=probes.map(p=>({label:p.label,mode:p.mode,error:p.auditError||p.error,audit:p.criticalCss}));
 await fs.writeFile(path.join(report,'critical-css-audit.json'),JSON.stringify(cssAudits,null,2));
 lines.push('','### Critical CSS audit');
