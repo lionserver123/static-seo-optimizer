@@ -100,7 +100,7 @@ export async function captureInline(url,mode,report,label){
  nodes.push({key,rect:[r.x,r.y,r.width,r.height],style:props.map(p=>s[p]),pseudo});}
  return {deferStates:window.__deferStates,deferLinks:[...document.querySelectorAll('link[data-seo-defer]')].map(e=>({href:e.href,rel:e.rel,applied:!!e.sheet})),nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus,type:r.initiatorType})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
  });
- const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages};
+ const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages,expectedDefer:label==='inline'};
  }finally{await browser.close();}
 }
 async function pixelDiff(a,b){
@@ -125,11 +125,11 @@ export async function compareInline(a,b){
  const localMissing=a.requests.filter(r=>r.kind==='local'&&r.status>=200&&r.status<400&&!b.requests.some(x=>x.key===r.key&&x.status>=200&&x.status<400));
  const fontKey=f=>JSON.stringify([f[0],f[2],f[3]]);
  const fontPass=a.fontStatus==='loaded'&&b.fontStatus==='loaded'&&!b.fonts.some(f=>f[1]==='error')&&a.fonts.filter(f=>f[1]==='loaded').every(f=>b.fonts.some(g=>fontKey(g)===fontKey(f)&&g[1]==='loaded'));
- const stages=[];for(const s of a.stages){const t=b.stages.find(x=>x.name===s.name);const valid=!!t&&s.valid&&t.valid&&!!s.file&&!!t.file;const ratio=valid?await pixelDiff(s.file,t.file):null;stages.push({name:s.name,pixelRatio:ratio,baselineTime:s.time,variantTime:t?.time,baselineReady:s.ready,variantReady:t?.ready,baselineSlides:s.slides,variantSlides:t?.slides,captureValid:valid,baselineLag:s.lag,variantLag:t?.lag,pass:valid&&ratio<=0.01});}
+ const stages=[];for(const s of a.stages){const t=b.stages.find(x=>x.name===s.name);const stateAt=(capture,stage)=>capture.deferStates?.filter(x=>x.time<=stage.time).at(-1);const sa=stateAt(a,s),sb=t&&stateAt(b,t);const aligned=!!sa&&!!sb&&sa.slider===sb.slider&&sa.active===sb.active&&sa.fonts===sb.fonts;const valid=!!t&&s.valid&&t.valid&&!!s.file&&!!t.file;const ratio=valid?await pixelDiff(s.file,t.file):null;stages.push({name:s.name,pixelRatio:ratio,baselineTime:s.time,variantTime:t?.time,baselineReady:s.ready,variantReady:t?.ready,baselineSlides:s.slides,variantSlides:t?.slides,captureValid:valid,stateAligned:aligned,baselineState:sa,variantState:sb,baselineLag:s.lag,variantLag:t?.lag,pass:valid&&aligned&&ratio<=0.01});}
  const visualPass=!!a.nodes.length&&!missing&&!extra&&!geometry&&!styles&&!icons&&pixelRatio<=0.01&&stages.length===4&&stages.every(s=>s.pass)&&fontPass;
  const existingExternal=variantErrors.filter(e=>e.kind==='external'&&baselineErrors.some(x=>x.key===e.key&&x.error===e.error));
  const networkPass=!bad.length&&!newErrors.length&&!localMissing.length&&!baselineErrors.some(e=>e.kind!=='external')&&!variantErrors.some(e=>e.kind!=='external');
- const deferLinks=b.deferLinks||[];const deferPass=!deferLinks.length||deferLinks.length===1&&deferLinks[0].rel==='stylesheet'&&deferLinks[0].applied&&b.requests.some(r=>r.key===deferLinks[0].href&&r.status>=200&&r.status<400);
+ const deferLinks=b.deferLinks||[];const deferPass=(!b.expectedDefer&&!deferLinks.length)||deferLinks.length===1&&deferLinks[0].rel==='stylesheet'&&deferLinks[0].applied&&b.requests.some(r=>r.key===deferLinks[0].href&&r.status>=200&&r.status<400);
  const states=b.deferStates||[];const firstApplied=states.find(s=>s.applied);const fcp=b.stages.find(s=>s.name==='first-contentful-paint')?.eventTime;const foucWindow=Number.isFinite(fcp)&&firstApplied?Math.max(0,firstApplied.time-fcp):null;
  const captureComplete=stages.length===4&&stages.every(s=>s.captureValid);
  if(!visualPass)issues.push('visual or font comparison failed');if(!networkPass)issues.push('resource integrity failed');
