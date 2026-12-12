@@ -8,6 +8,17 @@ import sharp from 'sharp';
 import {chromium} from 'playwright';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const allow=new Set(['font-awesome-6-layer.min.css','font-awesome-6-brands-layer.min.css','swiper-layer.min.css']);
+export async function distHash(root='dist'){
+ const h=createHash('sha256');
+ async function walk(dir){for(const e of (await fs.readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){const p=path.join(dir,e.name);if(e.isDirectory())await walk(p);else if(e.isFile())h.update(JSON.stringify([path.relative(root,p),hash(await fs.readFile(p))]));else throw Error('Unsupported dist entry '+p);}}
+ await walk(root);return h.digest('hex');
+}
+const linksOf=html=>load(html)('link').toArray().filter(e=>(e.attribs.rel||'').split(/\s+/).includes('stylesheet')).map(e=>Object.entries(e.attribs).sort());
+export function classifyResource(url,origin,type,error=''){
+ let u;try{u=new URL(url);}catch{return {kind:'unknown',key:url};}
+ const beacon=u.protocol==='https:'&&['www.google-analytics.com','region1.google-analytics.com'].includes(u.hostname)&&u.pathname==='/g/collect'&&['fetch','xhr','ping','beacon'].includes(type);
+ return {kind:beacon?'analytics':u.origin===origin?'local':'external',key:beacon?u.origin+u.pathname:u.href,ignored:beacon&&error==='net::ERR_ABORTED'};
+}
 export async function prepareInline(extraction,report,base,rewrite){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'seo-inline-'));
  try{
@@ -38,26 +49,45 @@ export async function prepareInline(extraction,report,base,rewrite){
  }
  if(!eligible.length)throw Error('No eligible inline candidates: '+JSON.stringify(rejected));
  let html=original;for(const e of edits.sort((a,b)=>b.at-a.at))html=html.slice(0,e.at)+e.markup+html.slice(e.at);
+ const stylesheetPreservation=JSON.stringify(linksOf(original))===JSON.stringify(linksOf(html));
+ if(!stylesheetPreservation)throw Error('Original stylesheet preservation failed');
  await fs.writeFile(file,html);
- return {root,eligible,rejected,bytes,originalHash:hash(original),variantHash:hash(html),deploymentEligible:false};
+ return {root,eligible,rejected,bytes,stylesheetPreservation,originalHash:hash(original),variantHash:hash(html),deploymentEligible:false};
  }catch(e){await fs.rm(root,{recursive:true,force:true});throw e;}
 }
 export async function captureInline(url,mode,report,label){
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  try{
  const page=await browser.newPage({viewport:mode==='mobile'?{width:390,height:844}:{width:1350,height:940},deviceScaleFactor:1,isMobile:mode==='mobile'});
- const errors=[];page.on('pageerror',e=>errors.push(String(e)));page.on('requestfailed',r=>errors.push(r.url()+': '+r.failure()?.errorText));
- await page.goto(url,{waitUntil:'load',timeout:45000});await page.evaluate(()=>Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,5000))]));
+ const errors=[],requests=[],stages=[];const origin=new URL(url).origin;
+ page.on('pageerror',e=>errors.push({kind:'script',key:String(e)}));
+ page.on('requestfailed',r=>{const error=r.failure()?.errorText;errors.push({...classifyResource(r.url(),origin,r.resourceType(),error),error});});
+ page.on('response',r=>requests.push({...classifyResource(r.url(),origin,r.request().resourceType()),status:r.status()}));
+ await page.addInitScript(()=>{window.__inlinePaint=[];try{new PerformanceObserver(l=>window.__inlinePaint.push(...l.getEntries().map(e=>e.toJSON()))).observe({type:'paint',buffered:true});}catch{}});
+ const cdp=await page.context().newCDPSession(page);
+ async function stage(name){const data=await page.evaluate(()=>({time:performance.now(),ready:document.readyState,paint:window.__inlinePaint,fonts:document.fonts.status,slides:[...document.querySelectorAll('.splide,.swiper')].map(e=>({id:e.id,active:e.querySelector('.is-active,.swiper-slide-active')?.id||null}))}));const file=path.join(report,'inline-'+label+'-'+mode+'-'+name+'.png');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(file,Buffer.from(shot.data,'base64'));stages.push({...data,name,file});}
+ await page.goto(url,{waitUntil:'commit',timeout:45000});
+ await page.waitForFunction(()=>window.__inlinePaint?.some(e=>e.name==='first-contentful-paint'),{},{timeout:45000});await stage('first-contentful-paint');
+ await page.waitForLoadState('domcontentloaded');await stage('domcontentloaded');
+ await page.waitForLoadState('load');await stage('load');
+ await page.evaluate(async()=>{await Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,5000))]);for(const e of document.querySelectorAll('.splide,.swiper')){const s=e.splide||e.swiper;try{if(e.swiper){s.autoplay?.stop();s.slideToLoop?.(0,0,false);}else if(s){s.Components?.Autoplay?.pause();s.go(0);}}catch{}}});
+ await page.waitForTimeout(1500);await stage('settled');
  const data=await page.evaluate(()=>{
  const nodes=[];for(const e of document.querySelectorAll('body *')){const r=e.getBoundingClientRect(),s=getComputedStyle(e);if(r.width<=0||r.height<=0||r.bottom<=0||r.right<=0||r.top>=innerHeight||r.left>=innerWidth||s.visibility==='hidden'||s.display==='none')continue;
  const key=e.id?'#'+e.id:[...function*(n){while(n&&n!==document.body){yield n.tagName+':'+Array.prototype.indexOf.call(n.parentElement.children,n);n=n.parentElement;}}(e)].reverse().join('/');
  const props=['display','position','visibility','opacity','color','backgroundColor','backgroundImage','fontFamily','fontSize','fontWeight','lineHeight','transform'];
  const pseudo=['::before','::after'].map(p=>{const t=getComputedStyle(e,p);return [t.content,t.fontFamily,t.fontWeight,t.display];});
  nodes.push({key,rect:[r.x,r.y,r.width,r.height],style:props.map(p=>s[p]),pseudo});}
- return {nodes,fonts:[...document.fonts].map(f=>[f.family,f.status]),resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
+ return {nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
  });
- const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors};
+ const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages};
  }finally{await browser.close();}
+}
+async function pixelDiff(a,b){
+ const x=await sharp(a).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true}),y=await sharp(b).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+ if(x.info.width!==y.info.width||x.info.height!==y.info.height||x.data.length!==y.data.length)return 1;
+ let changed=0;for(let i=0;i<x.data.length;i+=3)if(Math.max(...[0,1,2].map(j=>Math.abs(x.data[i+j]-y.data[i+j])))>16)changed++;
+ return changed/(x.info.width*x.info.height);
 }
 export async function compareInline(a,b){
  const issues=[];const map=new Map(b.nodes.map(n=>[n.key,n]));let geometry=0,styles=0,icons=0,missing=0;
@@ -65,7 +95,18 @@ export async function compareInline(a,b){
  const extra=b.nodes.filter(n=>!a.nodes.some(m=>m.key===n.key)).length;
  const x=await sharp(a.file).removeAlpha().raw().toBuffer({resolveWithObject:true}),y=await sharp(b.file).removeAlpha().raw().toBuffer({resolveWithObject:true});
  let pixelRatio=1;if(x.info.width===y.info.width&&x.info.height===y.info.height&&x.data.length===y.data.length){let changed=0;for(let i=0;i<x.data.length;i+=3)if(Math.max(...[0,1,2].map(j=>Math.abs(x.data[i+j]-y.data[i+j])))>16)changed++;pixelRatio=changed/(x.info.width*x.info.height);}
- const urls=new Set(a.resources.map(r=>r.url)),newResources=b.resources.filter(r=>!urls.has(r.url));const bad=b.resources.filter(r=>r.status>=400);
- if(!a.nodes.length||missing||extra||geometry||styles||icons||pixelRatio>0.01||bad.length||a.errors.length||b.errors.length)issues.push('visual, geometry, style or resource comparison failed');
- return {pass:!issues.length,issues,geometry,styles,icons,missing,extra,pixelRatio,newResources,bad,baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors:a.errors,variantErrors:b.errors};
+ const origin=new URL(a.navigation.name).origin;
+ const normalize=r=>classifyResource(r.url,origin,r.url.includes('/g/collect?')?'fetch':'other').key;
+ const urls=new Set(a.resources.map(normalize)),newResources=b.resources.filter(r=>!urls.has(normalize(r)));
+ const bad=b.requests.filter(r=>r.status>=400&&r.kind!=='analytics');
+ const baselineErrors=a.errors.filter(e=>!e.ignored),variantErrors=b.errors.filter(e=>!e.ignored);
+ const newErrors=variantErrors.filter(e=>!baselineErrors.some(x=>x.key===e.key&&x.error===e.error));
+ const localMissing=a.requests.filter(r=>r.kind==='local'&&r.status>=200&&r.status<400&&!b.requests.some(x=>x.key===r.key&&x.status>=200&&x.status<400));
+ const fontKey=f=>JSON.stringify([f[0],f[2],f[3]]);
+ const fontPass=a.fontStatus==='loaded'&&b.fontStatus==='loaded'&&!b.fonts.some(f=>f[1]==='error')&&a.fonts.filter(f=>f[1]==='loaded').every(f=>b.fonts.some(g=>fontKey(g)===fontKey(f)&&g[1]==='loaded'));
+ const stages=[];for(const s of a.stages){const t=b.stages.find(x=>x.name===s.name);const ratio=t?await pixelDiff(s.file,t.file):1;stages.push({name:s.name,pixelRatio:ratio,baselineTime:s.time,variantTime:t?.time,baselineReady:s.ready,variantReady:t?.ready,baselineSlides:s.slides,variantSlides:t?.slides,pass:!!t&&ratio<=0.01});}
+ const visualPass=!!a.nodes.length&&!missing&&!extra&&!geometry&&!styles&&!icons&&pixelRatio<=0.01&&stages.length===4&&stages.every(s=>s.pass)&&fontPass;
+ const networkPass=!bad.length&&!baselineErrors.length&&!variantErrors.length&&!localMissing.length;
+ if(!visualPass)issues.push('visual or font comparison failed');if(!networkPass)issues.push('resource integrity failed');
+ return {pass:visualPass&&networkPass,visualPass,networkPass,issues,geometry,styles,icons,missing,extra,pixelRatio,stages,fontPass,localMissing,newResources,bad,newErrors,ignoredAnalytics:[...a.errors,...b.errors].filter(e=>e.ignored),baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors,variantErrors};
 }
