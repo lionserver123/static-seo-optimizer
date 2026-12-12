@@ -52,8 +52,21 @@ export async function prepareInline(extraction,report,base,rewrite){
  let html=original;for(const e of edits.sort((a,b)=>b.at-a.at))html=html.slice(0,e.at)+e.markup+html.slice(e.at);
  const stylesheetPreservation=JSON.stringify(linksOf(original))===JSON.stringify(linksOf(html));
  if(!stylesheetPreservation)throw Error('Original stylesheet preservation failed');
+ const target='font-awesome-6-brands-layer.min.css';
+ if(eligible.length!==3||!eligible.some(x=>x.name===target))throw Error('Defer requires all three eligible inline candidates');
+ const doc=load(html,{sourceCodeLocationInfo:true});
+ if(doc('meta[http-equiv]').toArray().some(e=>/content-security-policy/i.test(e.attribs['http-equiv'])))throw Error('CSP meta: defer not eligible');
+ const matches=doc('head link[rel="stylesheet"]').toArray().filter(e=>{try{return path.posix.basename(new URL(rewrite(e.attribs.href),'http://127.0.0.1:4173'+base.pathname).pathname)===target;}catch{return false;}});
+ if(matches.length!==1)throw Error('Defer target not unique');
+ const e=matches[0],loc=e.sourceCodeLocation;
+ if(!loc||Object.keys(e.attribs).some(k=>!['rel','href','id','media','type','crossorigin','referrerpolicy','fetchpriority'].includes(k)))throw Error('Unsupported defer attributes');
+ const originalLink=html.slice(loc.startOffset,loc.endOffset);
+ const rel=loc.attrs.rel;const preload=html.slice(loc.startOffset,rel.startOffset)+'rel="preload" as="style" data-seo-defer="brands" onload="this.onload=null;this.rel=\'stylesheet\'"'+html.slice(rel.endOffset,loc.endOffset);
+ const fallback=originalLink.replace(/\s+id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i,'');
+ html=html.slice(0,loc.startOffset)+preload+'<noscript>'+fallback+'</noscript>'+html.slice(loc.endOffset);
+ const defer={target,originalLink,preload,noscript:true,cspMetaAbsent:true,layer:eligible.find(x=>x.name===target).layer,originalStylesheetPreservation:stylesheetPreservation};
  await fs.writeFile(file,html);
- return {root,eligible,rejected,bytes,stylesheetPreservation,originalHash:hash(original),variantHash:hash(html),deploymentEligible:false};
+ return {root,eligible,rejected,bytes,stylesheetPreservation,defer,originalHash:hash(original),variantHash:hash(html),deploymentEligible:false};
  }catch(e){await fs.rm(root,{recursive:true,force:true});throw e;}
 }
 export async function captureInline(url,mode,report,label){
@@ -64,7 +77,7 @@ export async function captureInline(url,mode,report,label){
  page.on('pageerror',e=>errors.push({kind:'script',key:String(e)}));
  page.on('requestfailed',r=>{const error=r.failure()?.errorText;errors.push({...classifyResource(r.url(),origin,r.resourceType(),error),error});});
  page.on('response',r=>requests.push({...classifyResource(r.url(),origin,r.request().resourceType()),status:r.status()}));
- await page.addInitScript(()=>{window.__inlineEvents={};document.addEventListener('DOMContentLoaded',()=>window.__inlineEvents.domcontentloaded=performance.now(),{once:true});window.addEventListener('load',()=>window.__inlineEvents.load=performance.now(),{once:true});});
+ await page.addInitScript(()=>{window.__inlineEvents={};window.__deferStates=[];const sample=()=>{const e=document.querySelector('link[data-seo-defer]');const s=document.querySelector('main .splide');window.__deferStates.push({time:performance.now(),rel:e?.rel||null,applied:!!e?.sheet,fonts:document.fonts.status,slider:s?.classList.contains('is-initialized')||false,active:s?.querySelector('.is-active')?.id||null});if(window.__deferStates.length<3000)requestAnimationFrame(sample);};requestAnimationFrame(sample);document.addEventListener('DOMContentLoaded',()=>window.__inlineEvents.domcontentloaded=performance.now(),{once:true});window.addEventListener('load',()=>window.__inlineEvents.load=performance.now(),{once:true});});
  const cdp=await page.context().newCDPSession(page);
  await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:mode==='mobile'?150:40,downloadThroughput:mode==='mobile'?200000:1250000,uploadThroughput:mode==='mobile'?93750:625000});await cdp.send('Emulation.setCPUThrottlingRate',{rate:mode==='mobile'?4:1});
  const frames=[];let overflow=false;const pending=[];
@@ -72,6 +85,7 @@ export async function captureInline(url,mode,report,label){
  await cdp.send('Page.startScreencast',{format:'png',everyNthFrame:1});
  await page.goto(url,{waitUntil:'load',timeout:90000});
  await page.waitForFunction(()=>performance.getEntriesByName('first-contentful-paint').length>0,null,{timeout:45000});
+ await page.waitForTimeout(350);
  async function stage(name){const data=await page.evaluate(()=>({time:performance.now(),ready:document.readyState,origin:performance.timeOrigin,events:{...window.__inlineEvents,'first-contentful-paint':performance.getEntriesByName('first-contentful-paint')[0]?.startTime},slides:[...document.querySelectorAll('.splide,.swiper')].map(e=>({id:e.id,active:e.querySelector('.is-active,.swiper-slide-active')?.id||null}))}));const file=path.join(report,'inline-'+label+'-'+mode+'-'+name+'.png');const target=data.events[name];if(name==='settled'){const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(file,Buffer.from(shot.data,'base64'));stages.push({...data,name,file,valid:true});return;}
  const frame=frames.filter(f=>f.epoch>=data.origin+target&&f.epoch<=data.origin+target+250).sort((a,b)=>a.epoch-b.epoch)[0];const valid=!!frame&&!overflow&&Number.isFinite(target);if(frame)await fs.writeFile(file,Buffer.from(frame.data,'base64'));stages.push({name,file:frame?file:null,time:frame?frame.epoch-data.origin:null,eventTime:target,lag:frame?frame.epoch-data.origin-target:null,valid,frameCount:frames.length,overflow});}
  for(const name of ['first-contentful-paint','domcontentloaded','load'])await stage(name);
@@ -84,7 +98,7 @@ export async function captureInline(url,mode,report,label){
  const props=['display','position','visibility','opacity','color','backgroundColor','backgroundImage','fontFamily','fontSize','fontWeight','lineHeight','transform'];
  const pseudo=['::before','::after'].map(p=>{const t=getComputedStyle(e,p);return [t.content,t.fontFamily,t.fontWeight,t.display];});
  nodes.push({key,rect:[r.x,r.y,r.width,r.height],style:props.map(p=>s[p]),pseudo});}
- return {nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus,type:r.initiatorType})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
+ return {deferStates:window.__deferStates,deferLinks:[...document.querySelectorAll('link[data-seo-defer]')].map(e=>({href:e.href,rel:e.rel,applied:!!e.sheet})),nodes,fonts:[...document.fonts].map(f=>[f.family,f.status,f.weight,f.style]),fontStatus:document.fonts.status,resources:performance.getEntriesByType('resource').map(r=>({url:r.name,start:r.startTime,end:r.responseEnd,bytes:r.transferSize,status:r.responseStatus,type:r.initiatorType})),navigation:performance.getEntriesByType('navigation')[0]?.toJSON()};
  });
  const file=path.join(report,'inline-'+label+'-'+mode+'.png');await page.screenshot({path:file,animations:'disabled',timeout:10000});return {...data,file,errors,requests,stages};
  }finally{await browser.close();}
@@ -115,7 +129,9 @@ export async function compareInline(a,b){
  const visualPass=!!a.nodes.length&&!missing&&!extra&&!geometry&&!styles&&!icons&&pixelRatio<=0.01&&stages.length===4&&stages.every(s=>s.pass)&&fontPass;
  const existingExternal=variantErrors.filter(e=>e.kind==='external'&&baselineErrors.some(x=>x.key===e.key&&x.error===e.error));
  const networkPass=!bad.length&&!newErrors.length&&!localMissing.length&&!baselineErrors.some(e=>e.kind!=='external')&&!variantErrors.some(e=>e.kind!=='external');
+ const deferLinks=b.deferLinks||[];const deferPass=!deferLinks.length||deferLinks.length===1&&deferLinks[0].rel==='stylesheet'&&deferLinks[0].applied&&b.requests.some(r=>r.key===deferLinks[0].href&&r.status>=200&&r.status<400);
+ const states=b.deferStates||[];const firstApplied=states.find(s=>s.applied);const fcp=b.stages.find(s=>s.name==='first-contentful-paint')?.eventTime;const foucWindow=Number.isFinite(fcp)&&firstApplied?Math.max(0,firstApplied.time-fcp):null;
  const captureComplete=stages.length===4&&stages.every(s=>s.captureValid);
  if(!visualPass)issues.push('visual or font comparison failed');if(!networkPass)issues.push('resource integrity failed');
- return {pass:visualPass&&networkPass,visualPass,networkPass,captureComplete,existingExternal,issues,geometry,geometryDetails,styles,icons,missing,extra,pixelRatio,stages,fontPass,localMissing,newResources,bad,newErrors,ignoredAnalytics:[...a.errors,...b.errors].filter(e=>e.ignored),baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors,variantErrors};
+ return {pass:visualPass&&networkPass&&deferPass,deferPass,deferLinks,firstApplied,foucWindow,frameStates:{baseline:a.deferStates,variant:b.deferStates},visualPass,networkPass,captureComplete,existingExternal,issues,geometry,geometryDetails,styles,icons,missing,extra,pixelRatio,stages,fontPass,localMissing,newResources,bad,newErrors,ignoredAnalytics:[...a.errors,...b.errors].filter(e=>e.ignored),baselineResources:a.resources,variantResources:b.resources,baselineNavigation:a.navigation,variantNavigation:b.navigation,baselineErrors,variantErrors};
 }
