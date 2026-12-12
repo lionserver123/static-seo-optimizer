@@ -77,3 +77,6 @@ Automatically runs only for non-deploy preload runs with render probe and both d
 
 ## V1.7.2.1 Inline Safety Reliability
 Report schema 2: exact GA HTTPS beacon endpoint and resource-type classification; only ERR_ABORTED on allowlisted beacon is ignored. Other errors remain blocking, including baseline errors. Compare local successful response URLs, loaded font faces, FCP/DCL/load/settled screenshots, and attempt to pause/reset exposed slider instances for settled capture. Stages may occur after their named event; timing and active slide IDs are recorded. Compare original stylesheet attributes/order and full dist file-content manifest before/after. No deployment or defer changes. Standard remains 18 Lighthouse runs. Package SemVer is 1.7.2-hotfix.1.
+
+## V1.7.2.2 Render Capture Reliability
+Schema 3 adds throttled CDP PNG screencast, event-aligned frames within 250ms, fail-closed missing/overflow gate, A/A repeat capture per device, geometry details and red pixel masks. Existing matching external request failures are reported separately; new failures and local failures remain blocking. GTM /a normalization is for reporting only. Screencast frames are compositor samples, not guaranteed at every event; no frame means inconclusive/fail, not a substituted late screenshot. Standard retains 18 Lighthouse runs. No defer or deployment.
